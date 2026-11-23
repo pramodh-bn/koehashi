@@ -22,14 +22,18 @@ Executed checks (one PASS/FAIL line each, printed in numeric order):
   7  total Signapse spend from the turns' cost records <= $5 ($2.00 / minute)
   8  vendor unreachable (container started WITHOUT keys): the turn is
      recorded failed and /health still returns 200
-  9  GET / page: the element contract AND a real executable demo workflow
-     driven in a headless Chrome/Edge/Chromium over the DevTools protocol:
-     the page's message input is filled and submitted, a new turn appears on
-     the service, the relay area starts empty and ends up showing the
-     turn's relayed text, a "signing" state is observed while the sign
-     video is still generating, the served video is loaded into a
-     <video> element, playback advances, every network request the page
-     makes stays same-origin, and no key material appears in the page
+  9  GET / page: the element contract, the page's real script WIRING
+     (the script must POST to /turns, poll /turns/<id>, toggle a
+     'signing' state, and set the <video> src from the turn's video_url -
+     an inert page whose elements are present but never wired FAILS),
+     and a real executable demo workflow driven in a headless
+     Chrome/Edge/Chromium over the DevTools protocol: the page's message
+     input is filled and submitted, a new turn appears on the service,
+     the relay area starts empty and ends up showing the turn's relayed
+     text, a "signing" state is observed while the sign video is still
+     generating, the served video is loaded into a <video> element,
+     playback advances, every network request the page makes stays
+     same-origin, and no key material appears in the page
  10  validation and error contract: 422 validation_failed (empty input,
      1001-char input, missing input, unknown fields ignored), 400
      malformed_request (unparseable body, wrong JSON type), 404 not_found,
@@ -87,10 +91,15 @@ implementation can target them):
   appear as the literal word "signing" somewhere in the page; the message
   input must be the FIRST <input> or <textarea> element on the page; the
   submit must work through a <button> (any), a form submit, or the Enter
-  key; playback must use a <video> element. The page must not fetch any
+  key; playback must use a <video> element. The page's script must also
+  be WIRED: it must POST a turn to /turns, poll /turns/<id>, toggle a
+  quoted 'signing' state, and set the <video> src from the turn's
+  video_url - a page with the right elements but no working script fails
+  check 9 before the browser even runs. The page must not fetch any
   cross-origin resource (every network request it makes is asserted
-  same-origin, so vendor calls from the client and third-party beacons
-  both fail), and must not prevent programmatic playback.
+  same-origin, so vendor calls from the client, third-party beacons and
+  CDN-hosted scripts all fail), and must not prevent programmatic
+  playback.
 * Video contract (checks 2, 4 and 9): video_url must be a service-relative
   path starting with "/", the fetch must not redirect, Content-Type must
   start with "video/", the body must carry an mp4 `ftyp` signature in its
@@ -230,6 +239,9 @@ ENV_VALUE_READ_RE = re.compile(
 
 RFC3339_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$")
+
+SCRIPT_SRC_RE = re.compile(
+    r"<script\b[^>]*\bsrc\s*=\s*[\"']([^\"']+)[\"']", re.I)
 
 BROWSER_PATHS = [
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -453,6 +465,75 @@ def name_mention_allowed(name, repo_relative, path, line):
 
 
 # ----------------------------------------------------- signapse record logic
+
+
+def validate_page_wiring(html, script_sources):
+    """Validate that the demo page's script actually wires the turn
+    workflow. A page that only contains the right elements - but never
+    submits a turn, never polls it, never toggles a signing state and
+    never sets the video src - is inert and FAILS. Returns a list of
+    problems (empty = wired):
+
+      - the page must CREATE a turn: a POST to /turns (`fetch(".../turns",
+        { method: "POST" })`, `axios.post(".../turns", ...)`,
+        `xhr.open("POST", ".../turns")`, or a
+        `<form action=".../turns" method="post">`),
+      - it must POLL the created turn: a GET path `/turns/<id>` built from
+        the turn id (a template literal `/turns/${...}` or a quoted
+        `/turns/` followed by concatenation),
+      - it must TOGGLE a 'signing' state driven by the turn state: a
+        quoted `signing` literal assigned through textContent /
+        innerText / innerHTML / className / classList / setAttribute,
+      - it must SET the `<video>` src from the turn's `video_url` (or
+        `videoUrl`) with an src assignment (`.src =` or
+        `setAttribute('src', ...)`).
+    """
+    problems = []
+    scripts = "%s\n%s" % (html, "\n".join(script_sources))
+
+    creates_turn = (
+        re.search(r"fetch\s*\(\s*[\"'`][^\"'`]*\/turns\b[^\"'`]*[\"'`]"
+                  r"\s*,\s*\{[^}]*method\s*:\s*[\"']POST[\"']",
+                  scripts, re.I | re.S)
+        or re.search(r"\.post\s*\(\s*[\"'`][^\"'`]*\/turns\b", scripts)
+        or re.search(r"open\s*\(\s*[\"']POST[\"']\s*,\s*[\"'`][^\"'`]*\/turns\b",
+                     scripts)
+        or re.search(r"<form\b(?=[^>]*\baction\s*=\s*[\"'][^\"']*/turns\b[\"'])"
+                     r"(?=[^>]*\bmethod\s*=\s*[\"']?post\b)[^>]*>", html, re.I)
+    )
+    if not creates_turn:
+        problems.append("the page script never posts a turn (no POST to /turns)")
+
+    polls_turn = (
+        re.search(r"\/turns\/\$\{", scripts)
+        or re.search(r"[\"']\s*\/turns\/\s*[\"']\s*\+", scripts)
+        or re.search(r"fetch\s*\(\s*[\"'`][^\"'`]*\/turns\/", scripts)
+    )
+    if not polls_turn:
+        problems.append("the page script never polls the created turn "
+                         "(no /turns/<id> poll)")
+
+    toggles_signing = (
+        re.search(r"[\"']signing(\.\.\.|[\"'])", scripts)
+        and re.search(r"\.(textContent|innerText|innerHTML|className)\s*=|"
+                      r"classList\.(add|remove|toggle)\s*\(|"
+                      r"setAttribute\s*\(\s*[\"'](class|hidden|style)[\"']",
+                      scripts)
+    )
+    if not toggles_signing:
+        problems.append("the page script never toggles a 'signing' state "
+                         "(no quoted 'signing' assignment)")
+
+    sets_video_src = (
+        re.search(r"video_url|videoUrl", scripts)
+        and (re.search(r"\.src\s*=", scripts)
+             or re.search(r"setAttribute\s*\(\s*[\"']src[\"']", scripts))
+    )
+    if not sets_video_src:
+        problems.append("the page script never sets the video src from the "
+                         "turn's video_url")
+
+    return problems
 
 
 def find_json_records(log_text):
@@ -1511,12 +1592,8 @@ class Harness(object):
         return True, "keyless container: turn failed, /health still 200"
 
     # ---------------------------------------------------------- check 9
-    def check_9_demo_page(self):
-        if not self.service_up:
-            return False, "not executed: the service did not start (check 1 failed)"
-        if not self.page_ok or not self.page_html:
-            return False, "GET / did not return the demo page"
-        html = self.page_html
+    def page_element_problems(self, html):
+        """Static element-contract problems for the demo page."""
         problems = []
         if not re.search(r"<(input|textarea)\b", html, re.I):
             problems.append("no <input>/<textarea> control for the message")
@@ -1538,16 +1615,44 @@ class Harness(object):
             if value and len(value) >= MIN_LIVE_VALUE_LEN and value in html:
                 problems.append("a live key value in the page source")
                 break
+        return problems
+
+    def page_scripts(self):
+        """Fetch the demo page's same-origin script sources (recorded).
+        Cross-origin scripts are not fetched here: the browser flow's
+        same-origin network assertion rejects them outright."""
+        sources = []
+        for src in SCRIPT_SRC_RE.findall(self.page_html or ""):
+            if not src.startswith("/") or src.startswith("//"):
+                continue
+            response = http("GET", base_url(self.port) + src)
+            if response.status == 200 and not response.binary:
+                sources.append(response.text())
+        return sources
+
+    def check_9_demo_page(self):
+        if not self.service_up:
+            return False, "not executed: the service did not start (check 1 failed)"
+        if not self.page_ok or not self.page_html:
+            return False, "GET / did not return the demo page"
+        html = self.page_html
+        problems = self.page_element_problems(html)
         if problems:
-            return False, ("page contract violated (browser flow skipped): "
-                           "%s" % "; ".join(problems))
+            return False, ("page element contract violated (wiring and "
+                            "browser flow skipped): %s" % "; ".join(problems))
+
+        wiring = validate_page_wiring(html, self.page_scripts())
+        if wiring:
+            return False, ("page element contract ok, but the demo wiring is "
+                           "inert (browser flow skipped): %s" % "; ".join(wiring))
 
         ok, detail = self.browser_demo_flow()
         if not ok:
-            return False, "page contract ok, but the executable demo flow failed: %s" % detail
-        return True, ("page contract ok and the executable demo flow passed: "
-                      "submit, relay state, signing state, video load, "
-                      "playback advance, same-origin network: %s" % detail)
+            return False, "page contract and wiring ok, but the executable demo flow failed: %s" % detail
+        return True, ("page element contract, script wiring and the executable "
+                      "demo flow all passed: submit, relay state, signing "
+                      "state, video load, playback advance, same-origin "
+                      "network: %s" % detail)
 
     def browser_demo_flow(self):
         """Execute the demo page in a headless browser. Returns (ok, detail);

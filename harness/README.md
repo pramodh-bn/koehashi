@@ -37,7 +37,7 @@ python harness/stage1.py --stage-dir <stage-folder> --port <host-port>
 | 6 | 6 | secrets scan of the whole repository (no directory or size exemptions), docker logs, all HTTP responses, the demo page - credential material anywhere, variable names only inside the documented allowance |
 | 7 | 7 | sum of `cost.signapse_seconds` over every turn listed by `GET /turns`, at $2.00/min, ≤ $5.00 |
 | 8 | 8 | a second container started WITHOUT vendor keys: the turn is recorded `failed` and `/health` still returns 200 |
-| 9 | 2 + 9 | page element contract PLUS a real executable demo workflow in a headless Chrome/Edge/Chromium over the DevTools protocol: the page's first input/textarea is filled and submitted, a new turn appears on the service, the relay area starts empty and then shows the relayed text, a "signing" state is observed while the video is still generating, the served video loads into the `<video>` element, playback time advances, and every network request the page makes stays same-origin |
+| 9 | 2 + 9 | page element contract, page script WIRING (the script must POST to `/turns`, poll `/turns/<id>`, toggle a quoted `signing` state, and set the `<video>` src from the turn's `video_url` - an inert page with the right elements but no working script FAILS), PLUS a real executable demo workflow in a headless Chrome/Edge/Chromium over the DevTools protocol: the page's first input/textarea is filled and submitted, a new turn appears on the service, the relay area starts empty and then shows the relayed text, a "signing" state is observed while the video is still generating, the served video loads into the `<video>` element, playback time advances, and every network request the page makes stays same-origin |
 | 10 | +3.3/5 | validation: `{}`/empty/1001-char inputs → 422 `validation_failed`; unknown fields ignored (not 400); unparseable body and wrong JSON type → 400 `malformed_request`; unknown turn → 404 `not_found`; every error body is `{error:{code,message}}`; JSON content types; RFC 3339 `created_at` with explicit offset |
 
 ## Contracts the stage implementation must meet
@@ -72,9 +72,17 @@ Full detail is in the `stage1.py` module docstring. Summary:
   an id/class containing `relay` (empty before submitting); the literal
   word `signing` must appear while the sign video generates; playback must
   use a `<video>` the harness can start (muted) with advancing
-  `currentTime`; the page must not fetch any cross-origin resource
-  (vendor calls from the client, beacons and CDN assets all fail this) and
-  must not prevent programmatic playback.
+  `currentTime`. The page's script must also be **wired**: it must POST a
+  turn to `/turns` (fetch/XHR with method POST, `axios.post`, or a
+  `<form action="/turns" method="post">`), poll `/turns/<id>` (template
+  literal or concatenation), toggle a quoted `signing` state
+  (`'signing'`/`'signing...'` assigned via textContent/innerHTML/
+  classList/setAttribute), and set the `<video>` src from the turn's
+  `video_url` (or `videoUrl`) - a page with the right elements but an
+  inert script fails check 9 before the browser runs. The page must not
+  fetch any cross-origin resource (vendor calls from the client, beacons
+  and CDN-hosted scripts all fail) and must not prevent programmatic
+  playback.
 - **Turn lifecycle**: creation is 202 with state `relaying` and zeroed
   cost; a ready turn reports `cost.napster_minutes > 0` and
   `cost.signapse_seconds > 0`; `video_url` is a `/`-path served by the
@@ -189,6 +197,11 @@ false-pass cases from the review of d4703ef:
 python -m unittest discover -s harness -p "test_*.py"
 ```
 
-75 tests, all passing (2026-11-22). The browser/CDP plumbing of check 9
-(WebSocket framing, DevTools handshake, sync and await-promise evaluation)
-was additionally smoke-tested against a real headless Edge.
+75 → 83 tests, all passing (2026-11-22), including the review's false-pass
+reproductions (the unstructured check-3 log, the contradictory check-5
+verdict, the check-6 credential allowances, the inert check-9 page). The
+browser/CDP plumbing of check 9 (WebSocket framing, DevTools handshake,
+sync and await-promise evaluation) was additionally smoke-tested against
+a real headless Edge, and the full check-9 browser flow was verified
+against a mock service: a wired page passes, an inert page (right
+elements, no script) fails.

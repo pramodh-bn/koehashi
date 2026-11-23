@@ -543,7 +543,143 @@ class SecretPatternTests(unittest.TestCase):
                          stage1.mask("-e TEST_VAR=abcdef123456"))
 
 
-class ScanEndToEndTests(unittest.TestCase):
+class PageWiringTests(unittest.TestCase):
+    """The check 9 false pass from the review: a page with all the right
+    elements but no working script used to pass. The wiring validation must
+    reject an inert page and accept a wired one."""
+
+    INERT = (
+        "<!doctype html><html><head><title>demo</title></head><body>"
+        "<input id='msg' type='text'>"
+        "<button id='send'>Send</button>"
+        "<div id='relay-text'></div>"
+        "<p>signing...</p>"
+        "<video id='signvideo' controls muted></video>"
+        "</body></html>"
+    )
+
+    WIRED = (
+        "<!doctype html><html><head><title>demo</title><script>"
+        "async function submitTurn() {"
+        "  const msg = document.querySelector('input');"
+        "  const res = await fetch('/turns',"
+        "    { method: 'POST',"
+        "      headers: {'Content-Type': 'application/json'},"
+        "      body: JSON.stringify({input: msg.value}) });"
+        "  const turn = await res.json();"
+        "  poll(turn.turn_id);"
+        "}"
+        "async function poll(id) {"
+        "  const res = await fetch(`/turns/${id}`);"
+        "  const turn = await res.json();"
+        "  const relay = document.getElementById('relay-text');"
+        "  relay.textContent = turn.relay_text || '';"
+        "  const status = document.getElementById('status');"
+        "  if (turn.state !== 'ready') {"
+        "    status.textContent = 'signing...';"
+        "    setTimeout(() => poll(id), 1000);"
+        "    return;"
+        "  }"
+        "  status.textContent = 'ready';"
+        "  const video = document.querySelector('video');"
+        "  video.src = turn.sign.video_url;"
+        "  video.play();"
+        "}"
+        "document.getElementById('send').addEventListener('click', submitTurn);"
+        "</script></head><body>"
+        "<input id='msg' type='text'>"
+        "<button id='send'>Send</button>"
+        "<div id='relay-text'></div>"
+        "<p id='status'>signing...</p>"
+        "<video id='signvideo' controls muted></video>"
+        "</body></html>"
+    )
+
+    def test_inert_page_fails_wiring(self):
+        # every element the element contract wants is present, but the
+        # script never posts, polls, toggles or sets anything
+        problems = stage1.validate_page_wiring(self.INERT, [])
+        self.assertEqual(4, len(problems))
+        joined = " ".join(problems)
+        self.assertIn("never posts a turn", joined)
+        self.assertIn("never polls", joined)
+        self.assertIn("'signing'", joined)
+        self.assertIn("video src", joined)
+
+    def test_inert_page_passes_element_contract_only(self):
+        # the element contract alone would have let the inert page pass -
+        # which is exactly the reviewed false pass
+        harness = stage1.Harness(Path("."), 18000)
+        self.assertEqual([], harness.page_element_problems(self.INERT))
+
+    def test_wired_page_passes_wiring(self):
+        problems = stage1.validate_page_wiring(self.WIRED, [])
+        self.assertEqual([], problems)
+
+    def test_wiring_uses_external_script_source(self):
+        # the page references the script by src; the wiring lives in the
+        # fetched same-origin script source
+        html = self.INERT.replace(
+            "</head>", "<script src='/app.js'></script></head>")
+        script = ("const send = () => fetch('/turns', {method: 'POST',"
+                  " body: JSON.stringify({input: box.value})});"
+                  "async function poll(id) {"
+                  "  const t = await (await fetch('/turns/' + id)).json();"
+                  "  relay.textContent = t.relay_text;"
+                  "  status.textContent = t.state === 'signing'"
+                  "    ? 'signing...' : 'ready';"
+                  "  if (t.state === 'ready') { vid.src = t.sign.video_url; }"
+                  "  else setTimeout(() => poll(id), 500);"
+                  "}")
+        problems = stage1.validate_page_wiring(html, [script])
+        self.assertEqual([], problems)
+
+    def test_post_without_poll_still_fails(self):
+        partial = ("<script>fetch('/turns', { method: 'POST' });</script>"
+                   "<video></video><p>signing</p>")
+        problems = stage1.validate_page_wiring(partial, [])
+        self.assertEqual(3, len(problems))
+        joined = " ".join(problems)
+        self.assertIn("never polls", joined)
+        self.assertIn("'signing'", joined)
+        self.assertIn("video src", joined)
+
+    def test_signing_word_without_toggle_fails(self):
+        # the static word 'signing' in the page is not a state toggle
+        page = ("<script>fetch('/turns', {method: 'POST'}).then(() => {});"
+                "function poll(id){ return fetch('/turns/' + id); }</script>"
+                "<p>signing now</p><video></video>")
+        problems = stage1.validate_page_wiring(page, [])
+        self.assertEqual(2, len(problems))
+        joined = " ".join(problems)
+        self.assertIn("'signing'", joined)
+        self.assertIn("video src", joined)
+
+    def test_form_post_and_axios_wiring_pass(self):
+        form_page = (
+            "<form action='/turns' method='post'>"
+            "<input name='input'></form>"
+            "<script src='/w.js'></script>"
+            "<div id='relay'></div><p>signing</p><video></video>"
+        )
+        script = ("axios.get = u => fetch(u);"
+                   "function poll(id) { return axios.get('/turns/' + id); };"
+                   "relay.textContent = 'ok'; status.textContent = 'signing';"
+                   "vid.setAttribute('src', t.sign.video_url);")
+        problems = stage1.validate_page_wiring(form_page, [script])
+        self.assertEqual([], problems)
+
+    def test_form_without_post_method_fails(self):
+        # a GET form to /turns is a list read, not a turn creation
+        form_page = ("<form action='/turns'><input name='input'></form>"
+                     "<div id='relay'></div><p>signing</p><video></video>"
+                     "<script src='/w.js'></script>")
+        script = ("function poll(id){ return fetch('/turns/' + id); };"
+                  "relay.textContent = 'ok'; status.textContent = 'signing';"
+                  "vid.setAttribute('src', t.sign.video_url);")
+        problems = stage1.validate_page_wiring(form_page, [script])
+        self.assertEqual(1, len(problems))
+        self.assertIn("never posts a turn", problems[0])
     """The whole secrets scan over a fabricated stage directory."""
 
     def build_stage(self, case):
