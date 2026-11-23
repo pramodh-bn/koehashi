@@ -15,8 +15,8 @@ three-seat BAND team.
 
 - Workspace: D:\Workspace\dark-factory-buildathon
 - Spec repository: https://github.com/pramodh-bn/sign-bridge — branch `dev`
-  (specs already checked in on `feature/specs`, copied to `dev` at commit
-  `a225804`). Specs live at `koehashi-spec/stage-1/stage-1.md` through
+  (specs checked in Nov 22 at commit `514846c4`: folder renamed to
+  `koehashi-spec/`, specs rewritten to the relay-call model). Specs live at `koehashi-spec/stage-1/stage-1.md` through
   `koehashi-spec/stage-4/stage-4.md`, plus `koehashi-spec/README.md`.
 - Result repository: the same repo, branch `dev`.
   Build output goes in NEW folders at the repo root: `stage-1/`, `stage-2/`,
@@ -68,6 +68,13 @@ Stack (verified Nov 21, do not re-litigate):
 
 - Coordinate all three seats through BAND, using their exact @handles.
 - Build stage 1 using `koehashi-spec/stage-1/stage-1.md`.
+- Each stage is built on its own branch (e.g. `stage-1`), pushed to
+  GitHub, and delivered as a pull request to `dev`. The Lead merges only
+  after the Reviewer returns APPROVED on the pull request. No direct
+  pushes to `dev`. If a push or pull request needs human approval, the
+  Lead records it as a blocker and waits — do not retry it in a loop.
+  (This supersedes the Nov 21 note that said not to retry a push: the
+  entrant has now asked for pushes and pull requests.)
 - Complete implementation, independent review, testing, fixes, and Git
   commit before proceeding.
 - Copy the completed stage into the next stage folder, then read the next
@@ -174,9 +181,9 @@ a hard 30-minute cap. Do not spend longer on it.
 
 ## Completion
 
-Produce a final report identifying completed stages, Git revisions, tests,
-review findings, blockers, known limitations, elapsed time, and model
-usage/cost where available.
+Produce a final report identifying completed stages, merged pull request
+numbers, Git revisions, tests, review findings, blockers, known
+limitations, elapsed time, and model usage/cost where available.
 
 If blocked, report the blocker and available evidence rather than waiting
 for human intervention.
