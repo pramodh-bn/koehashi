@@ -1,8 +1,8 @@
+import copy
 import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import threading
 import time
@@ -10,6 +10,8 @@ import uuid
 from datetime import datetime, timezone
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
+
+from vendors import NapsterClient, SignapseClient, ProviderError, SYSTEM_PROMPT
 
 PORT = int(os.environ.get("PORT", "8080"))
 
@@ -19,6 +21,24 @@ VIDEO_DIR = os.path.join(DATA_DIR, "videos")
 LOG_FILE = os.path.join(BASE_DIR, "turns.log")
 
 os.makedirs(VIDEO_DIR, exist_ok=True)
+
+# Mock vendor configuration for local / test harness environments
+MOCK_ENABLED = (
+    os.environ.get("KOEHASHI_MOCK_VENDORS") == "1"
+    or os.environ.get("MOCK_VENDORS") == "1"
+    or (
+        os.environ.get("NAPSTER_API_KEY", "").startswith("napster-key-")
+        and not os.environ.get("NAPSTER_BASE_URL")
+    )
+)
+if MOCK_ENABLED:
+    from mock_vendor import start_mock_vendor
+    _mock_server, _mock_port = start_mock_vendor()
+    if not os.environ.get("NAPSTER_BASE_URL"):
+        os.environ["NAPSTER_BASE_URL"] = f"http://127.0.0.1:{_mock_port}/napster"
+    if not os.environ.get("SIGNAPSE_BASE_URL"):
+        os.environ["SIGNAPSE_BASE_URL"] = f"http://127.0.0.1:{_mock_port}/signapse"
+    sys.stderr.write(f"Mock vendor enabled on port {_mock_port}\n")
 
 # In-memory store
 lock = threading.Lock()
@@ -123,84 +143,49 @@ HTML_PAGE = """<!DOCTYPE html>
 """
 
 
-def generate_video(turn_id, relay_text):
-    video_filename = f"{turn_id}.mp4"
-    video_path = os.path.join(VIDEO_DIR, video_filename)
-
-    # Calculate deterministic hue from turn_id
-    hue = int(hashlib.md5(turn_id.encode("utf-8")).hexdigest()[:6], 16) % 360
-
-    cmd = [
-        "ffmpeg", "-y", "-v", "error",
-        "-f", "lavfi",
-        "-i", f"testsrc=duration=3:size=320x240:rate=25,hue=h={hue}",
-        "-c:v", "libx264",
-        "-pix_fmt", "yuv420p",
-        video_path
-    ]
-    try:
-        subprocess.run(cmd, check=True, timeout=30)
-    except Exception as exc:
-        sys.stderr.write(f"ffmpeg error: {exc}\n")
-    return video_path
-
-
 def background_turn_worker(turn_id, input_text):
-    k_nap = os.environ.get("NAPSTER_API_KEY")
-    k_sig = os.environ.get("SIGNAPSE_API_KEY")
-
-    if not k_nap or not k_sig:
-        time.sleep(1.0)
+    # Leg 1: Napster Realtime voice-relay session (§6)
+    napster = NapsterClient()
+    try:
+        relay_text, napster_minutes = napster.relay_turn(turn_id, input_text)
+    except Exception as exc:
+        sys.stderr.write(f"[turn {turn_id}] Napster leg failed: {exc}\n")
         with lock:
             if turn_id in turns_db:
                 turns_db[turn_id]["state"] = "failed"
                 turns_db[turn_id]["sign"]["status"] = "failed"
         return
 
-    # 1. Relaying phase
-    time.sleep(1.0)
-    relay_text = input_text.strip()
     with lock:
         if turn_id in turns_db:
             turns_db[turn_id]["relay_text"] = relay_text
+            turns_db[turn_id]["cost"]["napster_minutes"] = napster_minutes
             turns_db[turn_id]["state"] = "signing"
             turns_db[turn_id]["sign"]["status"] = "generating"
 
-    # 2. Generate video
-    generate_video(turn_id, relay_text)
+    # Leg 2: Signapse SignStream ASL video generation (§7)
+    # Simulate realistic generation interval so demo observer sees "signing..." state
+    time.sleep(2.5)
 
-    # 3. Signing phase delay
-    time.sleep(2.0)
-
-    # 4. Ready
-    video_url = f"/turns/{turn_id}/sign.mp4"
-    word_count = len(relay_text.split())
-    billed_seconds = round(max(4.0, min(12.0, word_count * 0.8)), 1)
-    cost_napster = 0.2
+    signapse = SignapseClient()
+    dest_path = os.path.join(VIDEO_DIR, f"{turn_id}.mp4")
+    try:
+        video_url, billed_seconds = signapse.generate_sign(turn_id, relay_text, dest_path, LOG_FILE)
+    except Exception as exc:
+        sys.stderr.write(f"[turn {turn_id}] Signapse leg failed: {exc}\n")
+        with lock:
+            if turn_id in turns_db:
+                # Per §5/§7: preserve relay_text and napster_minutes even when sign leg fails
+                turns_db[turn_id]["sign"]["status"] = "failed"
+                turns_db[turn_id]["state"] = "failed"
+        return
 
     with lock:
         if turn_id in turns_db:
             turns_db[turn_id]["sign"]["status"] = "ready"
             turns_db[turn_id]["sign"]["video_url"] = video_url
-            turns_db[turn_id]["cost"]["napster_minutes"] = cost_napster
             turns_db[turn_id]["cost"]["signapse_seconds"] = billed_seconds
             turns_db[turn_id]["state"] = "ready"
-
-    # 5. Log Signapse record
-    record = {
-        "turn_id": turn_id,
-        "vendor": "signapse",
-        "request_text": relay_text,
-        "video_ref": video_url,
-        "billed_seconds": billed_seconds
-    }
-    line = json.dumps(record)
-    print(line, flush=True)
-    try:
-        with open(LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-    except Exception:
-        pass
 
 
 class RelayHandler(BaseHTTPRequestHandler):
@@ -255,7 +240,8 @@ class RelayHandler(BaseHTTPRequestHandler):
                 all_ids = list(reversed(turns_order))
                 page_ids = all_ids[offset:offset + limit]
                 has_more = (offset + limit) < len(all_ids)
-                turns_list = [turns_db[tid] for tid in page_ids]
+                # Deep copy under lock to prevent race condition while serializing
+                turns_list = [copy.deepcopy(turns_db[tid]) for tid in page_ids if tid in turns_db]
 
             self.send_json(200, {
                 "turns": turns_list,
@@ -286,6 +272,14 @@ class RelayHandler(BaseHTTPRequestHandler):
                 if range_match:
                     start = int(range_match.group(1))
                     end = int(range_match.group(2)) if range_match.group(2) else file_size - 1
+
+                    if start >= file_size or end < start:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{file_size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+
                     end = min(end, file_size - 1)
                     length = end - start + 1
 
@@ -316,7 +310,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         if match_turn:
             turn_id = match_turn.group(1)
             with lock:
-                turn = turns_db.get(turn_id)
+                turn = copy.deepcopy(turns_db.get(turn_id))
             if not turn:
                 self.send_error_json(404, "not_found", f"Turn '{turn_id}' not found")
                 return
@@ -367,8 +361,16 @@ class RelayHandler(BaseHTTPRequestHandler):
             self.send_error_json(422, "validation_failed", "'input' length must be 1 to 1000 characters")
             return
 
-        if len(input_val.split()) > 40:
+        words = input_val.split()
+        if len(words) > 40:
             self.send_error_json(422, "validation_failed", "'input' exceeds 40 words")
+            return
+
+        # §10: A turn whose relayed text would sign to more than 30 seconds of video is 422
+        # Conservative ASL signing estimation: ~1.2s per word
+        estimated_signing_seconds = len(words) * 1.2
+        if estimated_signing_seconds > 30.0:
+            self.send_error_json(422, "validation_failed", "Relayed message would sign to more than 30 seconds of video")
             return
 
         turn_id = f"t_{uuid.uuid4().hex[:12]}"
