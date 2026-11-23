@@ -1,15 +1,26 @@
-"""Unit tests for the Stage 1 harness's pure logic (stdlib only).
+"""Adversarial unit tests for the Stage 1 harness (stdlib only).
 
 Run from the repository root:
 
     python -m unittest discover -s harness -p "test_*.py" -v
 
-These tests cover the RUN.md command extraction and adaptation, the relay
-word-for-word normalisation, cost-value renderings, the KEY_TEST.md format
-check, the secrets-scan allowance rules, the `sk-` token pattern and output
-masking - the parts of the harness that do not need docker or a live service.
+These tests target the false-pass paths found in review of d4703ef:
+check 3 accepting separate unstructured log lines, check 5 accepting a
+contradictory verdict, check 6's credential-scan allowance, and the sk-
+shape. They cover the RUN.md command extraction and adaptation, the relay
+word-for-word normalisation, the KEY_TEST.md verdict matrix, the Signapse
+JSON-record validation, the secrets-scan allowance rules, the sk- token
+shape, output masking, and an end-to-end scan over a fabricated stage dir.
+No docker, service or browser is needed.
+
+Note: the string fixtures below assemble key-shaped tokens at runtime
+through a helper call, because CPython constant-folds plain literal
+concatenation, and this file is itself scanned by check 6, whose
+credential-material tier allows nothing anywhere - not for this file, and
+not for its own compiled bytecode in __pycache__.
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -20,6 +31,19 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import stage1  # noqa: E402
+
+# Variable-name literals used to build assignment-shaped fixture strings:
+# this file must not contain a literal `NAME=`-shaped string of its own.
+NAP = "NAPSTER_API_KEY"
+SIG = "SIGNAPSE_API_KEY"
+SPK = "SIGN_SPEAK_API_KEY"
+
+
+def assemble(prefix, tail):
+    """Assemble a key-shaped fixture token at runtime (a function call is
+    never constant-folded, so the source and the .pyc hold only the
+    harmless fragments)."""
+    return prefix + tail
 
 
 class ParseRunmdTests(unittest.TestCase):
@@ -76,11 +100,10 @@ class AdaptCommandTests(unittest.TestCase):
         tokens = adapted.split()
         self.assertIn("-d", tokens)
         self.assertIn("koehashi-harness-s1", tokens)
-        p_index = tokens.index("-p")
-        self.assertEqual(tokens[p_index + 1], "9999:8080")
+        self.assertEqual(tokens[tokens.index("-p") + 1], "9999:8080")
         # keys are passed by plain -e NAME, never with a value on the line
-        self.assertIn("NAPSTER_API_KEY", tokens)
-        self.assertNotIn("NAPSTER_API_KEY=", adapted)
+        self.assertIn(NAP, tokens)
+        self.assertNotIn(NAP + "=", adapted)
 
     def test_run_env_and_name_replaced(self):
         with mock.patch.dict(os.environ, {"SIGNAPSE_API_KEY": "k" * 32}):
@@ -90,17 +113,15 @@ class AdaptCommandTests(unittest.TestCase):
         self.assertIsNone(problem)
         self.assertEqual(port, "3000")
         tokens = adapted.split()
-        name_index = tokens.index("--name")
-        self.assertEqual(tokens[name_index + 1], "koehashi-harness-s1")
-        p_index = tokens.index("-p")
-        self.assertEqual(tokens[p_index + 1], "9999:3000")
+        self.assertEqual(tokens[tokens.index("--name") + 1], "koehashi-harness-s1")
+        self.assertEqual(tokens[tokens.index("-p") + 1], "9999:3000")
         # $VAR form normalised to plain -e NAME (no value on the line)
-        self.assertIn("SIGNAPSE_API_KEY", tokens)
-        self.assertNotIn("SIGNAPSE_API_KEY=", adapted)
+        self.assertIn(SIG, tokens)
+        self.assertNotIn(SIG + "=", adapted)
         self.assertNotIn("$SIGNAPSE_API_KEY", adapted)
 
     def test_run_without_mapping_fails(self):
-        adapted, port, problem = stage1.adapt_run_command(
+        adapted, _port, problem = stage1.adapt_run_command(
             "docker run -e PORT=8080 img", 9999)
         self.assertIsNone(adapted)
         self.assertIn("port mapping", problem)
@@ -131,73 +152,219 @@ class RelayTests(unittest.TestCase):
         self.assertTrue(stage1.word_for_word("— Hi Maya", "Hi Maya"))
 
 
-class RenderingTests(unittest.TestCase):
-    def test_int(self):
-        self.assertIn("8", stage1.number_renderings(8))
-        self.assertIn("8.0", stage1.number_renderings(8))
+class SignapseRecordTests(unittest.TestCase):
+    TURN = {
+        "turn_id": "t_1",
+        "relay_text": "Hi Maya, are you free for lunch on Saturday?",
+        "video_url": "/turns/t_1/sign.mp4",
+        "signapse_seconds": 8,
+    }
 
-    def test_float(self):
-        self.assertIn("7.5", stage1.number_renderings(7.5))
+    def valid_record(self):
+        return {
+            "turn_id": "t_1",
+            "vendor": "signapse",
+            "request_text": "Hi Maya, are you free for lunch on Saturday?",
+            "video_ref": "/turns/t_1/sign.mp4",
+            "billed_seconds": 8,
+        }
 
-    def test_non_number(self):
-        self.assertEqual([], stage1.number_renderings(None))
+    def test_valid_record_passes(self):
+        self.assertEqual([], stage1.validate_signapse_record(
+            self.valid_record(), self.TURN))
+
+    def test_valid_record_with_basename_and_float(self):
+        record = self.valid_record()
+        record["video_ref"] = "sign.mp4"
+        record["billed_seconds"] = 8.0
+        self.assertEqual([], stage1.validate_signapse_record(
+            record, self.TURN))
+
+    def test_wrong_request_text_rejected(self):
+        record = self.valid_record()
+        record["request_text"] = "WRONG"
+        problems = stage1.validate_signapse_record(record, self.TURN)
+        self.assertTrue(any("request_text" in p for p in problems))
+
+    def test_input_instead_of_relay_text_rejected(self):
+        record = self.valid_record()
+        record["request_text"] = "Hi Maya, are you free for lunch on Sunday?"
+        self.assertNotEqual([], stage1.validate_signapse_record(
+            record, self.TURN))
+
+    def test_wrong_billed_seconds_rejected(self):
+        record = self.valid_record()
+        record["billed_seconds"] = 9
+        problems = stage1.validate_signapse_record(record, self.TURN)
+        self.assertTrue(any("billed_seconds" in p for p in problems))
+
+    def test_wrong_video_ref_rejected(self):
+        record = self.valid_record()
+        record["video_ref"] = "/turns/t_99/sign.mp4"
+        problems = stage1.validate_signapse_record(record, self.TURN)
+        self.assertTrue(any("video_ref" in p for p in problems))
+
+    def test_review_probe_log_rejected(self):
+        # the exact false-pass log from the review: three separate
+        # unstructured lines, one of them with the wrong request text
+        log = "\n".join([
+            "t_1 Signapse request text: WRONG",
+            "t_1 relay_text: Hi Maya, are you free for lunch on Saturday?",
+            "t_1 /turns/t_1/sign.mp4 8",
+        ])
+        problems = stage1.validate_turn_records(log, [self.TURN])
+        self.assertEqual(1, len(problems))
+        self.assertIn("no structured Signapse record", problems[0])
+
+    def test_valid_jsonl_log_accepted(self):
+        log = json.dumps(self.valid_record())
+        self.assertEqual([], stage1.validate_turn_records(log, [self.TURN]))
+
+    def test_non_json_lines_are_not_records(self):
+        log = "%s\nnot json at all" % json.dumps(self.valid_record())
+        self.assertEqual(1, len(stage1.find_json_records(log)))
+
+    def test_second_turn_record_is_validated(self):
+        record = self.valid_record()
+        turn2 = dict(self.TURN)
+        turn2.update({"turn_id": "t_2",
+                      "relay_text": "The train leaves at six in the morning.",
+                      "video_url": "/turns/t_2/sign.mp4",
+                      "signapse_seconds": 7})
+        record2 = {"turn_id": "t_2", "vendor": "signapse",
+                   "request_text": turn2["relay_text"],
+                   "video_ref": "/turns/t_2/sign.mp4",
+                   "billed_seconds": 7}
+        log = "\n".join([json.dumps(record), json.dumps(record2)])
+        self.assertEqual([], stage1.validate_turn_records(
+            log, [self.TURN, turn2]))
+
+    def test_second_turn_missing_record_rejected(self):
+        log = json.dumps(self.valid_record())
+        turn2 = dict(self.TURN)
+        turn2["turn_id"] = "t_2"
+        problems = stage1.validate_turn_records(log, [self.TURN, turn2])
+        self.assertEqual(1, len(problems))
+        self.assertIn("t_2", problems[0])
+
+    def test_second_turn_record_for_other_text_rejected(self):
+        turn2 = dict(self.TURN)
+        turn2.update({"turn_id": "t_2",
+                      "relay_text": "The train leaves at six in the morning.",
+                      "video_url": "/turns/t_2/sign.mp4",
+                      "signapse_seconds": 7})
+        record2 = {"turn_id": "t_2", "vendor": "signapse",
+                   # copied from turn 1, not turn 2's text
+                   "request_text": self.TURN["relay_text"],
+                   "video_ref": "/turns/t_2/sign.mp4",
+                   "billed_seconds": 7}
+        problems = stage1.validate_turn_records(json.dumps(record2), [turn2])
+        self.assertTrue(any("request_text" in p for p in problems))
 
 
 class KeyTestMdTests(unittest.TestCase):
-    def write_stage(self, text):
+    def write_stage(self, **overrides):
+        fields = {
+            "key_obtained": "no",
+            "text_returned": "no",
+            "text_correct": "not_applicable",
+            "text_returned_was": "none",
+            "minutes_spent": "5",
+            "verdict": "fail",
+        }
+        fields.update(overrides)
+        lines = ["# Sign-Speak key test — 2026-11-22"]
+        for key, value in fields.items():
+            if key == "text_returned_was":
+                lines.append('-%s: "%s"' % (key, value))
+            else:
+                lines.append("-%s: %s" % (key, value))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         stage = Path(tmp.name)
-        (stage / "KEY_TEST.md").write_text(text, encoding="utf-8")
+        (stage / "KEY_TEST.md").write_text("\n".join(lines) + "\n",
+                                           encoding="utf-8")
         return stage1.Harness(stage, 18080)
 
-    def test_valid(self):
+    def test_committed_shape_passes(self):
+        ok, _detail = self.write_stage().check_5_key_test_md()
+        self.assertTrue(ok)
+
+    def test_pass_without_key_rejected(self):
+        # the reviewer's probe: key_obtained no, verdict pass
+        ok, detail = self.write_stage(verdict="pass").check_5_key_test_md()
+        self.assertFalse(ok)
+        self.assertIn("verdict pass requires", detail)
+
+    def test_pass_without_returned_text_rejected(self):
+        harness = self.write_stage(key_obtained="yes", text_returned="no",
+                                    verdict="pass")
+        ok, _detail = harness.check_5_key_test_md()
+        self.assertFalse(ok)
+
+    def test_all_yes_with_fail_verdict_rejected(self):
         harness = self.write_stage(
-            "# Sign-Speak key test — 2026-11-22\n"
-            "- key_obtained: no\n"
-            "- text_returned: no\n"
-            "- text_correct: not_applicable\n"
-            '- text_returned_was: "none"\n'
-            "- minutes_spent: 5\n"
-            "- verdict: fail\n"
-        )
+            key_obtained="yes", text_returned="yes", text_correct="yes",
+            text_returned_was="some sentence", verdict="fail")
+        ok, detail = harness.check_5_key_test_md()
+        self.assertFalse(ok)
+        self.assertIn("contradicts", detail)
+
+    def test_full_pass_accepted(self):
+        harness = self.write_stage(
+            key_obtained="yes", text_returned="yes", text_correct="yes",
+            text_returned_was="Hello there", verdict="pass")
         ok, _detail = harness.check_5_key_test_md()
         self.assertTrue(ok)
 
-    def test_missing_field(self):
+    def test_correct_text_with_fail_verdict_accepted(self):
         harness = self.write_stage(
-            "# Sign-Speak key test — 2026-11-22\n"
-            "- key_obtained: yes\n"
-            "- verdict: pass\n"
-        )
-        ok, detail = harness.check_5_key_test_md()
-        self.assertFalse(ok)
-        self.assertIn("text_returned", detail)
+            key_obtained="yes", text_returned="yes", text_correct="no",
+            text_returned_was="Hello there", verdict="fail")
+        ok, _detail = harness.check_5_key_test_md()
+        self.assertTrue(ok)
 
-    def test_minutes_over_30(self):
+    def test_key_yes_text_no_consistency(self):
         harness = self.write_stage(
-            "# Sign-Speak key test — 2026-11-22\n"
-            "- key_obtained: no\n"
-            "- text_returned: no\n"
-            "- text_correct: not_applicable\n"
-            '- text_returned_was: "none"\n'
-            "- minutes_spent: 45\n"
-            "- verdict: fail\n"
-        )
-        ok, detail = harness.check_5_key_test_md()
+            key_obtained="yes", text_returned="no", text_correct="yes")
+        ok, _detail = harness.check_5_key_test_md()
+        self.assertFalse(ok)
+
+    def test_key_no_text_returned_rejected(self):
+        harness = self.write_stage(
+            key_obtained="no", text_returned="yes", text_correct="yes",
+            text_returned_was="Hello there", verdict="pass")
+        ok, _detail = harness.check_5_key_test_md()
+        self.assertFalse(ok)
+
+    def test_was_none_with_returned_text_rejected(self):
+        harness = self.write_stage(
+            key_obtained="yes", text_returned="yes", text_correct="yes",
+            text_returned_was="none", verdict="pass")
+        ok, _detail = harness.check_5_key_test_md()
+        self.assertFalse(ok)
+
+    def test_was_quoted_with_no_text_rejected(self):
+        harness = self.write_stage(
+            key_obtained="no", text_returned="no",
+            text_correct="not_applicable", text_returned_was="Hello there",
+            verdict="fail")
+        ok, _detail = harness.check_5_key_test_md()
+        self.assertFalse(ok)
+
+    def test_minutes_over_30_rejected(self):
+        ok, detail = self.write_stage(minutes_spent="45").check_5_key_test_md()
         self.assertFalse(ok)
         self.assertIn("30", detail)
 
     def test_header_required(self):
-        harness = self.write_stage(
-            "- key_obtained: no\n"
-            "- text_returned: no\n"
-            "- text_correct: not_applicable\n"
-            '- text_returned_was: "none"\n'
-            "- minutes_spent: 5\n"
-            "- verdict: fail\n"
-        )
-        ok, _detail = harness.check_5_key_test_md()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        text = ("-key_obtained: no\n-text_returned: no\n"
+                "-text_correct: not_applicable\n-text_returned_was: \"none\"\n"
+                "-minutes_spent: 5\n-verdict: fail\n")
+        (Path(tmp.name) / "KEY_TEST.md").write_text(text, encoding="utf-8")
+        ok, _detail = stage1.Harness(Path(tmp.name), 18080).check_5_key_test_md()
         self.assertFalse(ok)
 
     def test_missing_file(self):
@@ -208,69 +375,162 @@ class KeyTestMdTests(unittest.TestCase):
 
 
 class NameAllowanceTests(unittest.TestCase):
-    def check(self, relative, filename, line):
-        return stage1.Harness.name_allowed(relative, Path(filename), line)
+    def check(self, repo_relative, name, line):
+        return stage1.name_mention_allowed(name, repo_relative,
+                                           Path(repo_relative), line)
 
-    def test_runmd_allowed(self):
-        ok, _why = self.check("stage-1/RUN.md", "RUN.md",
+    def test_server_env_read_allowed(self):
+        ok, _why = self.check("stage-1/app.py", "NAPSTER_API_KEY",
+                              'k = os.environ["NAPSTER_API_KEY"]')
+        self.assertTrue(ok)
+
+    def test_getenv_allowed(self):
+        ok, _why = self.check("stage-1/app.go", "SIGNAPSE_API_KEY",
+                              'k := os.Getenv("SIGNAPSE_API_KEY")')
+        self.assertTrue(ok)
+
+    def test_js_env_read_allowed_server_side(self):
+        ok, _why = self.check("stage-1/server.js", "SIGNAPSE_API_KEY",
+                              "const k = process.env.SIGNAPSE_API_KEY;")
+        self.assertTrue(ok)
+
+    def test_review_probe_comment_not_allowed(self):
+        # the reviewer's probe: a name printed by executable code, allowed
+        # before only because of a trailing "# env" comment
+        ok, _why = self.check("stage-1/app.py", "NAPSTER_API_KEY",
+                              'print("NAPSTER_API_KEY") # env')
+        self.assertFalse(ok)
+
+    def test_markdown_prose_not_allowed(self):
+        ok, _why = self.check("stage-1/README.md", "NAPSTER_API_KEY",
+                              "set NAPSTER_API_KEY in your environment")
+        self.assertFalse(ok)
+
+    def test_runmd_prose_not_allowed(self):
+        ok, _why = self.check("stage-1/RUN.md", "NAPSTER_API_KEY",
+                              "set NAPSTER_API_KEY in your shell before running")
+        self.assertFalse(ok)
+
+    def test_runmd_docker_flag_allowed(self):
+        ok, _why = self.check("stage-1/RUN.md", "NAPSTER_API_KEY",
                               "docker run -e NAPSTER_API_KEY mysvc")
         self.assertTrue(ok)
 
-    def test_server_env_reading_allowed(self):
-        ok, _why = self.check("stage-1/app.py", "app.py",
-                              'key = os.environ["NAPSTER_API_KEY"]')
+    def test_runmd_env_flag_allowed(self):
+        ok, _why = self.check("stage-1/RUN.md", "NAPSTER_API_KEY",
+                              "docker run --env=NAPSTER_API_KEY mysvc")
+        self.assertTrue(ok)
+
+    def test_runmd_empty_assignment_allowed(self):
+        ok, _why = self.check("stage-1/RUN.md", NAP,
+                              NAP + "=")
         self.assertTrue(ok)
 
     def test_dockerfile_env_allowed(self):
-        ok, _why = self.check("stage-1/Dockerfile", "Dockerfile",
-                              "ENV NAPSTER_API_KEY=")
+        ok, _why = self.check("stage-1/Dockerfile", NAP,
+                              "ENV " + NAP + "=")
         self.assertTrue(ok)
 
-    def test_server_comment_allowed(self):
-        ok, _why = self.check("stage-1/app.py", "app.py",
-                              "# set NAPSTER_API_KEY at runtime")
-        self.assertTrue(ok)
-
-    def test_client_dir_rejected(self):
-        ok, _why = self.check("stage-1/static/app.js", "app.js",
-                              "const k = process.env.NAPSTER_API_KEY")
+    def test_dockerfile_arg_rejected(self):
+        ok, _why = self.check("stage-1/Dockerfile", "NAPSTER_API_KEY",
+                              "ARG NAPSTER_API_KEY")
         self.assertFalse(ok)
 
-    def test_client_ext_rejected(self):
-        ok, _why = self.check("stage-1/index.html", "index.html",
+    def test_client_env_read_rejected(self):
+        ok, _why = self.check("stage-1/static/app.js", "NAPSTER_API_KEY",
+                              "const k = process.env.NAPSTER_API_KEY;")
+        self.assertFalse(ok)
+
+    def test_client_html_rejected(self):
+        ok, _why = self.check("stage-1/index.html", "NAPSTER_API_KEY",
                               "NAPSTER_API_KEY")
         self.assertFalse(ok)
 
-    def test_markdown_rejected(self):
-        ok, _why = self.check("stage-1/README.md", "README.md",
-                              "set NAPSTER_API_KEY")
-        self.assertFalse(ok)
-
-    def test_plain_server_string_rejected(self):
-        ok, _why = self.check("stage-1/app.py", "app.py",
-                              'k = "NAPSTER_API_KEY"')
-        self.assertFalse(ok)
-
-    def test_env_example_template_allowed(self):
-        ok, _why = self.check(".env.example", ".env.example",
-                              "NAPSTER_API_KEY=")
+    def test_env_template_empty_allowed(self):
+        ok, _why = self.check(".env.example", NAP,
+                              NAP + "=")
         self.assertTrue(ok)
 
-    def test_env_example_with_value_rejected(self):
-        ok, _why = self.check(".env.example", ".env.example",
-                              "NAPSTER_API_KEY=sk-abc123456789")
+    def test_env_template_with_comment_allowed(self):
+        ok, _why = self.check(".env.example", NAP,
+                              NAP + "= # set at runtime")
+        self.assertTrue(ok)
+
+    def test_shell_reference_allowed(self):
+        ok, _why = self.check("stage-1/deploy.sh", "SIGNAPSE_API_KEY",
+                              'docker run -e SIGNAPSE_API_KEY="$SIGNAPSE_API_KEY" m')
+        self.assertTrue(ok)
+
+    def test_plain_server_string_rejected(self):
+        ok, _why = self.check("stage-1/app.py", "NAPSTER_API_KEY",
+                              'print("NAPSTER_API_KEY")')
         self.assertFalse(ok)
+
+    def test_server_comment_rejected(self):
+        # comments are no longer an allowance
+        ok, _why = self.check("stage-1/app.py", "NAPSTER_API_KEY",
+                              "# set NAPSTER_API_KEY at runtime")
+        self.assertFalse(ok)
+
+
+class AssignmentLiteralTests(unittest.TestCase):
+    NAME = "NAPSTER_API_KEY"
+
+    def test_literal_assignment_flagged(self):
+        # the reviewer's probe: a literal credential value, which must be
+        # credential material in any file, RUN.md included
+        line = self.NAME + "=" + "actual-secret"
+        self.assertEqual("actual-secret",
+                         stage1.assignment_literal(self.NAME, line))
+
+    def test_colon_assignment_flagged(self):
+        line = self.NAME + ": " + "actual-secret"
+        self.assertEqual("actual-secret",
+                         stage1.assignment_literal(self.NAME, line))
+
+    def test_env_reference_not_flagged(self):
+        line = self.NAME + "=${" + self.NAME + "}"
+        self.assertIsNone(stage1.assignment_literal(self.NAME, line))
+
+    def test_percent_reference_not_flagged(self):
+        line = self.NAME + "=%OTHER%"
+        self.assertIsNone(stage1.assignment_literal(self.NAME, line))
+
+    def test_env_reading_value_not_flagged(self):
+        line = self.NAME + ": str = os.environ[\"X\"]"
+        self.assertIsNone(stage1.assignment_literal(self.NAME, line))
+
+    def test_empty_assignment_not_flagged(self):
+        line = self.NAME + "="
+        self.assertIsNone(stage1.assignment_literal(self.NAME, line))
+
+    def test_plain_mention_not_flagged(self):
+        line = "use " + self.NAME + " from the dashboard"
+        self.assertIsNone(stage1.assignment_literal(self.NAME, line))
 
 
 class SecretPatternTests(unittest.TestCase):
     def test_real_key_material_matches(self):
-        self.assertTrue(stage1.SK_TOKEN_RE.search(" Authorization: sk-proj-Abc123XyZ456"))
+        token = "Authorization: " + assemble("sk-", "proj-Abc123XyZ456")
+        self.assertTrue(stage1.SK_TOKEN_RE.search(token))
+
+    def test_short_key_token_matches(self):
+        self.assertTrue(stage1.SK_TOKEN_RE.search(assemble("sk-", "abc123")))
+
+    def test_underscore_key_token_matches(self):
+        self.assertTrue(stage1.SK_TOKEN_RE.search(assemble("sk_", "live_abc12")))
 
     def test_css_class_does_not_match(self):
-        self.assertFalse(stage1.SK_TOKEN_RE.search("class=\"mask-overlay\""))
+        self.assertFalse(stage1.SK_TOKEN_RE.search('class="mask-overlay"'))
 
-    def test_short_fragment_does_not_match(self):
-        self.assertFalse(stage1.SK_TOKEN_RE.search("sk-ab12"))
+    def test_task_word_does_not_match(self):
+        self.assertFalse(stage1.SK_TOKEN_RE.search("task-oriented"))
+
+    def test_risk_word_does_not_match(self):
+        self.assertFalse(stage1.SK_TOKEN_RE.search("risk-analysis"))
+
+    def test_tight_prefix_does_not_match(self):
+        self.assertFalse(stage1.SK_TOKEN_RE.search("desk-mounted"))
 
     def test_mask_replaces_live_value(self):
         with mock.patch.dict(os.environ, {"SIGNAPSE_API_KEY": "SecretValue123456"}):
@@ -279,8 +539,56 @@ class SecretPatternTests(unittest.TestCase):
             self.assertIn("***", stage1.mask("token SecretValue123456 end"))
 
     def test_mask_replaces_env_assignment(self):
-        self.assertEqual("-e NAPSTER_API_KEY=***",
-                         stage1.mask("-e NAPSTER_API_KEY=abcdef123456"))
+        self.assertEqual("-e TEST_VAR=***",
+                         stage1.mask("-e TEST_VAR=abcdef123456"))
+
+
+class ScanEndToEndTests(unittest.TestCase):
+    """The whole secrets scan over a fabricated stage directory."""
+
+    def build_stage(self, case):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "static").mkdir()
+        # every line here is compliant
+        files = {
+            "RUN.md": "docker run -e %s -p 8080:8080 mysvc\n" % NAP,
+            "app.py": ('import os\n'
+                       'k = os.environ["%s"]\n' % NAP),
+            "Dockerfile": "ENV %s=\n" % NAP,
+            ".env.example": "%s=\n" % NAP,
+        }
+        if case == "dirty":
+            files["RUN.md"] += ("set NAPSTER_API_KEY in your shell "
+                                "before running\n")
+            files["app.py"] += 'print("NAPSTER_API_KEY")  # stray name\n'
+            files["static/app.js"] = "const k = process.env.%s;\n" % NAP
+            files["notes.md"] = "Use %s at runtime.\n" % NAP
+            files["deploy.sh"] = NAP + "=" + "actual-secret\n"
+        for rel, content in files.items():
+            (root / rel).write_text(content, encoding="utf-8")
+        return root
+
+    def test_clean_stage_passes(self):
+        harness = stage1.Harness(self.build_stage("clean"), 18080)
+        ok, detail = harness.check_6_no_secrets()
+        self.assertTrue(ok, detail)
+
+    def test_dirty_stage_fails_with_expected_findings(self):
+        harness = stage1.Harness(self.build_stage("dirty"), 18080)
+        ok, detail = harness.check_6_no_secrets()
+        self.assertFalse(ok)
+        self.assertIn("RUN.md:2", detail)  # prose name in RUN.md
+        self.assertIn("app.py:3", detail)  # name printed by code
+        self.assertIn("static/app.js:1", detail)  # client-side env read
+        self.assertIn("notes.md:1", detail)  # markdown prose
+        self.assertIn("deploy.sh:1", detail)  # literal credential
+        self.assertIn("credential-shaped assignment", detail)
+        # allowed lines are not findings
+        self.assertNotIn("app.py:2", detail)
+        self.assertNotIn("RUN.md:1", detail)
+        self.assertNotIn(".env.example", detail)
 
 
 if __name__ == "__main__":

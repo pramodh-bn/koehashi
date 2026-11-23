@@ -1,20 +1,21 @@
 preflight ok: Docker version 29.9.3, build 5457199
+browser for check 9: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
 [check1] running
 [check1] FAIL
 [check2] running
 [check2] FAIL
-[check3] running
-[check3] FAIL
 [check4] running
 [check4] FAIL
+[check9] running
+[check9] FAIL
+[check3] running
+[check3] FAIL
 [check5] running
 [check5] FAIL
 [check7] running
 [check7] FAIL
 [check8] running
 [check8] FAIL
-[check9] running
-[check9] FAIL
 [check10] running
 [check10] FAIL
 [check6] running
@@ -22,10 +23,10 @@ preflight ok: Docker version 29.9.3, build 5457199
 [cleanup] containers removed
 FAIL check 1 - no RUN.md in the stage dir
 FAIL check 2 - not executed: the service did not start (check 1 failed)
-FAIL check 3 - not executed: no Appendix A turn evidence (check 2 failed)
+FAIL check 3 - not executed: no completed turn evidence (checks 2/4/9 failed)
 FAIL check 4 - not executed: the service did not start (check 1 failed)
 FAIL check 5 - no KEY_TEST.md in the stage dir
-PASS check 6 - no key material in repo, logs, responses or client page
+PASS check 6 - no key material in the repo, logs, responses or client page (name mentions allowed only in the documented narrow allowance)
 FAIL check 7 - not executed: the service did not start (check 1 failed)
 FAIL check 8 - not executed: no image was built (check 1 failed)
 FAIL check 9 - not executed: the service did not start (check 1 failed)
