@@ -13,8 +13,10 @@ Executed checks (one PASS/FAIL line each, printed in numeric order):
      basename), and billed_seconds equal to the turn's cost.signapse_seconds
   4  a second turn with different text produces different video bytes, and
      both turns' provenance is validated by check 3
-  5  KEY_TEST.md exists in the stage dir in the section 8 format with a
-     verdict consistent with the section 8 rules, minutes_spent <= 30
+  5  KEY_TEST.md exists in the stage dir in the section 8 format - exactly
+     the title line plus the six field lines (any other non-blank line
+     fails) - with a verdict consistent with the section 8 rules and
+     minutes_spent <= 30
   6  no secrets: credential material anywhere in the repository (no
      directory or file-size exemptions), in docker logs, in responses, or
      in the client page; variable-name mentions only inside the narrow,
@@ -1357,6 +1359,19 @@ class Harness(object):
                           len(video), len(first_video)))
 
     # ---------------------------------------------------------- check 5
+    KEYTEST_TITLE_RE = re.compile(r"^#\s*Sign-Speak key test\s*[—–-]+\s*\S+")
+    KEYTEST_FIELDS = (
+        ("key_obtained", re.compile(r"^-\s*key_obtained:\s*(yes|no)\s*$")),
+        ("text_returned", re.compile(r"^-\s*text_returned:\s*(yes|no)\s*$")),
+        ("text_correct",
+         re.compile(r"^-\s*text_correct:\s*(yes|no|not_applicable)\s*$")),
+        ("text_returned_was",
+         re.compile(r'^-\s*text_returned_was:\s*"(.*)"\s*$')),
+        ("minutes_spent",
+         re.compile(r"^-\s*minutes_spent:\s*([0-9]+(?:\.[0-9]+)?)\s*$")),
+        ("verdict", re.compile(r"^-\s*verdict:\s*(pass|fail)\s*$")),
+    )
+
     def check_5_key_test_md(self):
         path = self.stage_dir / "KEY_TEST.md"
         if not path.is_file():
@@ -1365,30 +1380,54 @@ class Harness(object):
             text = path.read_text(encoding="utf-8")
         except OSError as exc:
             return False, "KEY_TEST.md unreadable: %s" % exc
-        if not re.search(r"^#\s*Sign-Speak key test\s*[—–-]+\s*\S+", text, re.M):
-            return False, "KEY_TEST.md lacks the '# Sign-Speak key test — <date>' header"
-        expected = [
-            (r"^-\s*key_obtained:\s*(yes|no)\s*$", "key_obtained"),
-            (r"^-\s*text_returned:\s*(yes|no)\s*$", "text_returned"),
-            (r"^-\s*text_correct:\s*(yes|no|not_applicable)\s*$", "text_correct"),
-            (r'^-\s*text_returned_was:\s*"(.*)"\s*$', "text_returned_was"),
-            (r"^-\s*minutes_spent:\s*([0-9]+(?:\.[0-9]+)?)\s*$", "minutes_spent"),
-            (r"^-\s*verdict:\s*(pass|fail)\s*$", "verdict"),
-        ]
-        missing = [name for pattern, name in expected
-                   if not re.search(pattern, text, re.M)]
+        # strict section 8 shape: the title line plus the six field
+        # lines; blank lines are formatting, and ANYTHING ELSE fails -
+        # the file records the key test and nothing else
+        lines = [(number, line) for number, line in
+                 enumerate(text.splitlines(), 1) if line.strip()]
+        if not lines:
+            return False, "KEY_TEST.md is empty"
+        number, first = lines[0]
+        if not self.KEYTEST_TITLE_RE.match(first):
+            return False, ("KEY_TEST.md lacks the '# Sign-Speak key test "
+                           "— <date>' header (line %d is %r)"
+                           % (number, first.strip()[:40]))
+        values = {}
+        duplicates = []
+        unexpected = []
+        for number, line in lines[1:]:
+            for name, pattern in self.KEYTEST_FIELDS:
+                match = pattern.match(line)
+                if match:
+                    if name in values:
+                        duplicates.append((number, name))
+                    else:
+                        values[name] = match.group(1)
+                    break
+            else:
+                unexpected.append((number, line))
+        if unexpected:
+            number, line = unexpected[0]
+            return False, ("KEY_TEST.md has content outside the section 8 "
+                           "format: line %d %r (only the title and the six "
+                           "fields belong in this file)"
+                           % (number, line.strip()[:40]))
+        if duplicates:
+            number, name = duplicates[0]
+            return False, ("KEY_TEST.md repeats the %s field (line %d); "
+                           "each field appears once" % (name, number))
+        missing = [name for name, _pattern in self.KEYTEST_FIELDS
+                   if name not in values]
         if missing:
-            return False, "KEY_TEST.md fields missing or invalid: %s" % ", ".join(missing)
+            return False, ("KEY_TEST.md fields missing or invalid: %s"
+                           % ", ".join(missing))
 
-        def field(pattern):
-            return re.search(pattern, text, re.M).group(1)
-
-        key_obtained = field(r"^-\s*key_obtained:\s*(yes|no)\s*$")
-        text_returned = field(r"^-\s*text_returned:\s*(yes|no)\s*$")
-        text_correct = field(r"^-\s*text_correct:\s*(yes|no|not_applicable)\s*$")
-        text_returned_was = field(r'^-\s*text_returned_was:\s*"(.*)"\s*$')
-        minutes = float(field(r"^-\s*minutes_spent:\s*([0-9]+(?:\.[0-9]+)?)\s*$"))
-        verdict = field(r"^-\s*verdict:\s*(pass|fail)\s*$")
+        key_obtained = values["key_obtained"]
+        text_returned = values["text_returned"]
+        text_correct = values["text_correct"]
+        text_returned_was = values["text_returned_was"]
+        minutes = float(values["minutes_spent"])
+        verdict = values["verdict"]
 
         contradictions = []
         all_yes = (key_obtained == "yes" and text_returned == "yes"
@@ -1430,7 +1469,8 @@ class Harness(object):
         if contradictions:
             return False, "KEY_TEST.md contradicts the section 8 rules: %s" % \
                 "; ".join(contradictions)
-        return True, ("KEY_TEST.md present in section 8 format, verdict "
+        return True, ("KEY_TEST.md is exactly the section 8 format "
+                      "(title + six fields, no extra lines), verdict "
                       "consistent with its fields (minutes %g)" % minutes)
 
     # ---------------------------------------------------------- check 6

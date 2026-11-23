@@ -265,7 +265,7 @@ class SignapseRecordTests(unittest.TestCase):
 
 
 class KeyTestMdTests(unittest.TestCase):
-    def write_stage(self, **overrides):
+    def write_stage(self, extra_lines=None, blank_between=False, **overrides):
         fields = {
             "key_obtained": "no",
             "text_returned": "no",
@@ -277,10 +277,13 @@ class KeyTestMdTests(unittest.TestCase):
         fields.update(overrides)
         lines = ["# Sign-Speak key test — 2026-11-22"]
         for key, value in fields.items():
+            if blank_between:
+                lines.append("")
             if key == "text_returned_was":
                 lines.append('-%s: "%s"' % (key, value))
             else:
                 lines.append("-%s: %s" % (key, value))
+        lines.extend(extra_lines or [])
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         stage = Path(tmp.name)
@@ -291,6 +294,43 @@ class KeyTestMdTests(unittest.TestCase):
     def test_committed_shape_passes(self):
         ok, _detail = self.write_stage().check_5_key_test_md()
         self.assertTrue(ok)
+
+    def test_extra_prose_line_rejected(self):
+        # reviewer-agy's observation: the committed file carried an extra
+        # "Outcome:" line beyond the section 8 fields; only the title and
+        # the six fields may appear
+        harness = self.write_stage(extra_lines=[
+            "Outcome: access pending, no key available, so the recognition "
+            "request was not attempted."])
+        ok, detail = harness.check_5_key_test_md()
+        self.assertFalse(ok)
+        self.assertIn("outside the section 8 format", detail)
+        self.assertIn("Outcome:", detail)
+
+    def test_extra_note_after_fields_rejected(self):
+        harness = self.write_stage(extra_lines=["Notes: see the spec for details"])
+        ok, detail = harness.check_5_key_test_md()
+        self.assertFalse(ok)
+        self.assertIn("outside the section 8 format", detail)
+
+    def test_duplicate_field_rejected(self):
+        harness = self.write_stage(
+            extra_lines=["- verdict: fail"])
+        ok, detail = harness.check_5_key_test_md()
+        self.assertFalse(ok)
+        self.assertIn("repeats", detail)
+        self.assertIn("verdict", detail)
+
+    def test_blank_lines_are_formatting_and_allowed(self):
+        ok, _detail = self.write_stage(blank_between=True).check_5_key_test_md()
+        self.assertTrue(ok)
+
+    def test_second_title_line_rejected(self):
+        harness = self.write_stage(
+            extra_lines=["# Sign-Speak key test — 2026-11-22"])
+        ok, detail = harness.check_5_key_test_md()
+        self.assertFalse(ok)
+        self.assertIn("outside the section 8 format", detail)
 
     def test_pass_without_key_rejected(self):
         # the reviewer's probe: key_obtained no, verdict pass

@@ -5,5 +5,3 @@
 - text_returned_was: "none"
 - minutes_spent: 5
 - verdict: fail
-
-Outcome: access pending, no key available, so the recognition request was not attempted.

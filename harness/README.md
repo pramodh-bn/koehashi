@@ -33,7 +33,7 @@ python harness/stage1.py --stage-dir <stage-folder> --port <host-port>
 | 2 | 2 + App. A | Appendix A turn: 202 creation (state `relaying`, zeroed cost), poll to `ready`, relay word-for-word, `video_url` a service-relative path serving a playable mp4 (video Content-Type, `ftyp` signature, ≥10 000 bytes, no redirect) |
 | 3 | 3 | for EVERY completed turn (check 2's, check 4's, check 9's): one structured Signapse JSON record (one JSON object per line) with `turn_id`, `vendor: "signapse"`, `request_text` equal to the turn's `relay_text`, `video_ref` equal to the served `video_url` (or its basename) and `billed_seconds` equal to `cost.signapse_seconds` |
 | 4 | 4 | a second turn with different text reaches ready and serves different video bytes; both turns' provenance is validated in check 3 |
-| 5 | 5 | `KEY_TEST.md` in the stage dir in §8 format AND consistent with the §8 verdict rules, `minutes_spent` ≤ 30 |
+| 5 | 5 | `KEY_TEST.md` in the stage dir in the EXACT §8 shape - the title line plus the six field lines and nothing else (any extra non-blank line, or a duplicated field, FAILs) - AND consistent with the §8 verdict rules, `minutes_spent` ≤ 30 |
 | 6 | 6 | secrets scan of the whole repository (no directory or size exemptions), docker logs, all HTTP responses, the demo page - credential material anywhere, variable names only inside the documented allowance |
 | 7 | 7 | sum of `cost.signapse_seconds` over every turn listed by `GET /turns`, at $2.00/min, ≤ $5.00 |
 | 8 | 8 | a second container started WITHOUT vendor keys: the turn is recorded `failed` and `/health` still returns 200 |
@@ -59,13 +59,16 @@ Full detail is in the `stage1.py` module docstring. Summary:
   "billed_seconds": <number>}`. Extra keys are ignored. The harness
   validates one complete record per completed turn; unstructured log lines
   or records for other text do not satisfy it.
-- **KEY_TEST.md verdict rules (check 5)**: the fields must be consistent
-  with §8: `verdict: pass` requires `key_obtained: yes` AND
-  `text_returned: yes` AND `text_correct: yes`; `verdict: fail` contradicts
-  all three being yes; no key ⇒ no text returned, `text_correct:
-  not_applicable`, `text_returned_was: "none"`, verdict fail; text
-  returned ⇒ `text_returned_was` quotes it (not "none") and `text_correct`
-  is yes or no; `minutes_spent` ≤ 30.
+- **KEY_TEST.md verdict rules (check 5)**: the file must be exactly the §8
+  shape - the `# Sign-Speak key test — <date>` title plus the six field
+  lines, nothing else (blank lines are formatting; any other non-blank
+  line or a repeated field FAILs). The fields must be consistent with §8:
+  `verdict: pass` requires `key_obtained: yes` AND `text_returned: yes`
+  AND `text_correct: yes`; `verdict: fail` contradicts all three being
+  yes; no key ⇒ no text returned, `text_correct: not_applicable`,
+  `text_returned_was: "none"`, verdict fail; text returned ⇒
+  `text_returned_was` quotes it (not "none") and `text_correct` is yes
+  or no; `minutes_spent` ≤ 30.
 - **Demo page (check 9)**: the message input must be the page's FIRST
   `<input>`/`<textarea>`; submit must work via a `<button>`, a form
   submit, or the Enter key; the relayed text must live in an element with
@@ -205,10 +208,11 @@ false-pass cases from the review of d4703ef:
 python -m unittest discover -s harness -p "test_*.py"
 ```
 
-83 → 98 tests, all passing (2026-11-22), including the review's false-pass
+83 → 98 → 103 tests, all passing (2026-11-22), including the review's false-pass
 reproductions (the unstructured check-3 log, the contradictory check-5
 verdict, the check-6 credential allowances, the inert check-9 page, the
-userinfo-trick URL, the delayed cross-origin request drained post-flow).
+userinfo-trick URL, the delayed cross-origin request drained post-flow,
+the extra KEY_TEST.md prose line beyond the section 8 fields).
 The browser/CDP plumbing of check 9 (WebSocket framing, DevTools handshake,
 sync and await-promise evaluation) was additionally smoke-tested against
 a real headless Edge, and the full check-9 browser flow was verified
