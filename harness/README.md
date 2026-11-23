@@ -17,7 +17,7 @@ python harness/stage1.py --stage-dir <stage-folder> --port <host-port>
 
 - The keyed container is served on `--port`; the keyless check-8 container
   uses `--port + 1`; the browser DevTools endpoint uses `--port + 2`.
-  All three ports must be free.
+  All three ports must be free, so `--port` is capped at 65533.
 - Vendor keys are read from the harness environment (`NAPSTER_API_KEY`,
   `SIGNAPSE_API_KEY`) and forwarded to the keyed container only, as plain
   `-e NAME` (docker inherits the values; they are never written into a
@@ -37,7 +37,7 @@ python harness/stage1.py --stage-dir <stage-folder> --port <host-port>
 | 6 | 6 | secrets scan of the whole repository (no directory or size exemptions), docker logs, all HTTP responses, the demo page - credential material anywhere, variable names only inside the documented allowance |
 | 7 | 7 | sum of `cost.signapse_seconds` over every turn listed by `GET /turns`, at $2.00/min, ≤ $5.00 |
 | 8 | 8 | a second container started WITHOUT vendor keys: the turn is recorded `failed` and `/health` still returns 200 |
-| 9 | 2 + 9 | page element contract, page script WIRING (the script must POST to `/turns`, poll `/turns/<id>`, toggle a quoted `signing` state, and set the `<video>` src from the turn's `video_url` - an inert page with the right elements but no working script FAILS), PLUS a real executable demo workflow in a headless Chrome/Edge/Chromium over the DevTools protocol: the page's first input/textarea is filled and submitted, a new turn appears on the service, the relay area starts empty and then shows the relayed text, a "signing" state is observed while the video is still generating, the served video loads into the `<video>` element, playback time advances, and every network request the page makes stays same-origin |
+| 9 | 2 + 9 | page element contract, page script WIRING (the script must POST to `/turns`, poll `/turns/<id>`, toggle a quoted `signing` state, and set the `<video>` src from the turn's `video_url` - an inert page with the right elements but no working script FAILS), PLUS a real executable demo workflow in a headless Chrome/Edge/Chromium over the DevTools protocol: the page's first input/textarea is filled and submitted, a new turn appears on the service, the relay area starts empty and then shows the relayed text, a "signing" state is observed while the video is still generating, the served video loads into the `<video>` element, playback time advances, and every network request the page makes stays same-origin **by parsed origin** (scheme+hostname+effective port; userinfo URLs like `http://127.0.0.1:<port>@vendor.example/` are cross-origin despite prefix-matching the base; key material is checked in every request url; a post-flow event drain keeps observing through a quiet window so a delayed vendor fetch/beacon cannot escape) |
 | 10 | +3.3/5 | validation: `{}`/empty/1001-char inputs → 422 `validation_failed`; unknown fields ignored (not 400); unparseable body and wrong JSON type → 400 `malformed_request`; unknown turn → 404 `not_found`; every error body is `{error:{code,message}}`; JSON content types; RFC 3339 `created_at` with explicit offset |
 
 ## Contracts the stage implementation must meet
@@ -79,10 +79,18 @@ Full detail is in the `stage1.py` module docstring. Summary:
   (`'signing'`/`'signing...'` assigned via textContent/innerHTML/
   classList/setAttribute), and set the `<video>` src from the turn's
   `video_url` (or `videoUrl`) - a page with the right elements but an
-  inert script fails check 9 before the browser runs. The page must not
-  fetch any cross-origin resource (vendor calls from the client, beacons
-  and CDN-hosted scripts all fail) and must not prevent programmatic
-  playback.
+  inert script fails check 9 before the browser runs. Every network
+  request the page makes is asserted same-origin **by parsed origin** -
+  `scheme + hostname + effective port` from `urlsplit`, never a string
+  prefix: an omitted port means the scheme default (80/443), not the
+  service port, and a userinfo URL such as
+  `http://127.0.0.1:<port>@vendor.example/collect` (which prefix-matches
+  the service base) is cross-origin. Live-key and `sk-` checks apply to
+  **every** request url, same-origin or not. Network events keep being
+  read through a post-flow quiet window (`drain_events`: 2 s quiet, 10 s
+  max) after the last evaluation, so a vendor fetch or beacon scheduled
+  by a page timer - e.g. just after the playback probe - is still
+  observed and flagged. The page must not prevent programmatic playback.
 - **Turn lifecycle**: creation is 202 with state `relaying` and zeroed
   cost; a ready turn reports `cost.napster_minutes > 0` and
   `cost.signapse_seconds > 0`; `video_url` is a `/`-path served by the
@@ -197,11 +205,14 @@ false-pass cases from the review of d4703ef:
 python -m unittest discover -s harness -p "test_*.py"
 ```
 
-75 → 83 tests, all passing (2026-11-22), including the review's false-pass
+83 → 98 tests, all passing (2026-11-22), including the review's false-pass
 reproductions (the unstructured check-3 log, the contradictory check-5
-verdict, the check-6 credential allowances, the inert check-9 page). The
-browser/CDP plumbing of check 9 (WebSocket framing, DevTools handshake,
+verdict, the check-6 credential allowances, the inert check-9 page, the
+userinfo-trick URL, the delayed cross-origin request drained post-flow).
+The browser/CDP plumbing of check 9 (WebSocket framing, DevTools handshake,
 sync and await-promise evaluation) was additionally smoke-tested against
 a real headless Edge, and the full check-9 browser flow was verified
 against a mock service: a wired page passes, an inert page (right
-elements, no script) fails.
+elements, no script) fails, and a page whose script schedules a delayed
+(2.5 s) cross-origin fetch after the playback probe fails with
+`cross-origin request: ...` - observed through the post-flow drain.

@@ -33,7 +33,13 @@ Executed checks (one PASS/FAIL line each, printed in numeric order):
      text, a "signing" state is observed while the sign video is still
      generating, the served video is loaded into a <video> element,
      playback advances, every network request the page makes stays
-     same-origin, and no key material appears in the page
+     same-origin (origins are PARSED as scheme+hostname+port, so a
+     userinfo URL like http://127.0.0.1:<port>@vendor.example/ is
+     cross-origin despite string-prefix-matching the service base, and
+     live-key/sk- checks apply to every request url), a final event
+     drain keeps observing network events through a post-flow quiet
+     window so a delayed vendor fetch/beacon cannot escape, and no key
+     material appears in the page
  10  validation and error contract: 422 validation_failed (empty input,
      1001-char input, missing input, unknown fields ignored), 400
      malformed_request (unparseable body, wrong JSON type), 404 not_found,
@@ -95,11 +101,15 @@ implementation can target them):
   be WIRED: it must POST a turn to /turns, poll /turns/<id>, toggle a
   quoted 'signing' state, and set the <video> src from the turn's
   video_url - a page with the right elements but no working script fails
-  check 9 before the browser even runs. The page must not fetch any
-  cross-origin resource (every network request it makes is asserted
-  same-origin, so vendor calls from the client, third-party beacons and
-  CDN-hosted scripts all fail), and must not prevent programmatic
-  playback.
+  check 9 before the browser even runs. Every network request the page
+  makes is asserted same-origin by PARSED origin (scheme + hostname +
+  effective port; an omitted port is the scheme default, not the service
+  port; a userinfo URL that string-prefix-matches the service base is
+  cross-origin), key material is checked in every request url, and
+  network events keep being read through a post-flow quiet window
+  (NETWORK_DRAIN_QUIET_S) so a fetch/beacon delayed past the last
+  playback evaluation is still observed. The page must not prevent
+  programmatic playback.
 * Video contract (checks 2, 4 and 9): video_url must be a service-relative
   path starting with "/", the fetch must not redirect, Content-Type must
   start with "video/", the body must carry an mp4 `ftyp` signature in its
@@ -167,7 +177,8 @@ Requires: python 3.8+ (stdlib only), the docker CLI, and for check 9 a
 local Chrome, Edge or Chromium (probe the standard install paths, the
 KOEHASHI_BROWSER environment variable, or --browser-path). The keyed
 container is served on --port, the keyless check-8 container on --port + 1,
-and the browser DevTools endpoint on --port + 2; all three must be free.
+and the browser DevTools endpoint on --port + 2; all three must be free
+(and --port <= 65533 so port+2 stays a valid port).
 """
 
 import argparse
@@ -187,6 +198,7 @@ import time
 from pathlib import Path
 from urllib import request as urlrequest
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 
 # ---------------------------------------------------------------- constants
 
@@ -242,6 +254,46 @@ RFC3339_RE = re.compile(
 
 SCRIPT_SRC_RE = re.compile(
     r"<script\b[^>]*\bsrc\s*=\s*[\"']([^\"']+)[\"']", re.I)
+
+NETWORK_DRAIN_QUIET_S = 2.0
+NETWORK_DRAIN_MAX_S = 10.0
+
+
+def request_origin_problem(url, port):
+    """Classify a request URL against the service origin for check 9.
+
+    Returns None when the URL is browser-internal (data:, blob:, about:) or
+    SAME-origin with the service; otherwise a problem string. The origin
+    is PARSED - (scheme, hostname, effective port) - never string-prefix
+    matched: a userinfo URL such as
+    http://127.0.0.1:<port>@vendor.example/collect string-prefix-matches
+    the service base but its actual host is vendor.example, and is
+    cross-origin. An omitted port means the scheme default (80 for http,
+    443 for https), not the service port.
+    """
+    if not isinstance(url, str) or not url:
+        return "request without a url"
+    if url.strip().lower().startswith(("data:", "blob:", "about:")):
+        return None  # browser-internal: no network request leaves the page
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "request url unparseable: %r" % mask(url[:60])
+    scheme = (parts.scheme or "").lower()
+    hostname = (parts.hostname or "").lower()
+    try:
+        explicit_port = parts.port
+    except ValueError:
+        return "request url with an invalid port"
+    if scheme not in ("http", "https") or not hostname:
+        return "cross-origin request: %s://%s" % (scheme or "?",
+                                                  mask(parts.netloc[:60]))
+    effective_port = explicit_port if explicit_port is not None else (
+        443 if scheme == "https" else 80)
+    if scheme != "http" or hostname != "127.0.0.1" or effective_port != port:
+        return "cross-origin request: %s://%s" % (scheme,
+                                                  mask(parts.netloc[:60]))
+    return None
 
 BROWSER_PATHS = [
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -830,9 +882,12 @@ RFC6455_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 class WebSocket(object):
     """Minimal RFC 6455 client, enough for the Chrome DevTools protocol."""
 
+    DEFAULT_RECV_TIMEOUT_S = 90
+
     def __init__(self, host, port, path):
+        self.recv_timeout = self.DEFAULT_RECV_TIMEOUT_S
         self.sock = socket.create_connection((host, port), timeout=30)
-        self.sock.settimeout(90)
+        self.sock.settimeout(self.recv_timeout)
         self.buf = b""
         self._frag = b""
         key = os.urandom(16)
@@ -859,6 +914,13 @@ class WebSocket(object):
                 got_accept = line.split(b":", 1)[1].strip()
         if got_accept is not None and got_accept != expected:
             raise IOError("websocket accept mismatch")
+
+    def set_recv_timeout(self, seconds):
+        self.recv_timeout = seconds
+        self.sock.settimeout(seconds)
+
+    def restore_recv_timeout(self):
+        self.set_recv_timeout(self.DEFAULT_RECV_TIMEOUT_S)
 
     def _read_exact(self, count):
         while len(self.buf) < count:
@@ -957,6 +1019,47 @@ class CDP(object):
             if "method" in msg:
                 self.events.append(msg)
         raise TimeoutError("cdp call timed out: %s" % method)
+
+    def drain_events(self, quiet_s=NETWORK_DRAIN_QUIET_S,
+                     max_s=NETWORK_DRAIN_MAX_S):
+        """Keep reading DevTools messages until no new event arrives for
+        quiet_s (bounded by max_s). Network events that arrive AFTER the
+        last command response - a vendor fetch or beacon scheduled by a
+        page timer - are captured here instead of escaping observation.
+        Returns the number of events collected."""
+        collected = 0
+        try:
+            self.ws.set_recv_timeout(0.5)
+        except Exception:
+            pass
+        try:
+            deadline = time.monotonic() + max_s
+            last_event = time.monotonic()
+            while time.monotonic() < deadline:
+                try:
+                    raw = self.ws.recv_text()
+                except (OSError, socket.timeout):
+                    if time.monotonic() - last_event >= quiet_s:
+                        break
+                    continue
+                except Exception:
+                    break
+                if not raw:
+                    continue
+                last_event = time.monotonic()
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(msg, dict) and "method" in msg:
+                    self.events.append(msg)
+                    collected += 1
+        finally:
+            try:
+                self.ws.restore_recv_timeout()
+            except Exception:
+                pass
+        return collected
 
     def eval(self, expression, await_promise=False, timeout=90):
         """Evaluate JS; returns (ok, value-or-error-string)."""
@@ -1739,26 +1842,13 @@ class Harness(object):
             cdp.call("Page.enable")
 
             ok, detail = self._browser_run_demo(cdp)
-            # network-origin assertion, whatever the flow outcome
-            net_problems = []
-            live_values = self.live_values()
-            for event in cdp.events:
-                if event.get("method") != "Network.requestWillBeSent":
-                    continue
-                url = ((event.get("params") or {}).get("request") or {}).get("url", "")
-                allowed = (url.startswith(base_url(self.port))
-                           or url.startswith(("data:", "blob:", "about:")))
-                if allowed:
-                    continue
-                scheme_host = re.match(r"^[a-z0-9.+-]+//[^/?]+", url)
-                shown = scheme_host.group(0) if scheme_host else mask(url[:60])
-                net_problems.append("cross-origin request: %s" % shown)
-                for name, value in live_values:
-                    if value in url:
-                        net_problems.append("request url carries the live %s value"
-                                            % name)
-                if SK_TOKEN_RE.search(url):
-                    net_problems.append("request url carries sk- key material")
+            # final drain: keep receiving network events through a
+            # post-flow quiet window, so a delayed vendor fetch or beacon
+            # (a page timer longer than the playback probe) is observed
+            # instead of escaping after the last command response
+            drained = cdp.drain_events()
+            note("[check9] drained %d post-flow cdp events" % drained)
+            net_problems = self.network_problems(cdp)
             if net_problems:
                 return False, "%s; %s" % (detail, "; ".join(net_problems))
             return ok, detail
@@ -1767,6 +1857,28 @@ class Harness(object):
                 self.browser_ws.close()
             except Exception:
                 pass
+
+    def network_problems(self, cdp):
+        """Network-origin and key findings over every request the page
+        made, including events drained after the flow. Key checks apply to
+        EVERY request url, same-origin or not: a same-origin query string
+        carrying a live key value is exfiltration too."""
+        problems = []
+        live_values = self.live_values()
+        for event in cdp.events:
+            if not isinstance(event, dict) \
+                    or event.get("method") != "Network.requestWillBeSent":
+                continue
+            url = ((event.get("params") or {}).get("request") or {}).get("url", "")
+            problem = request_origin_problem(url, self.port)
+            if problem:
+                problems.append(problem)
+            for name, value in live_values:
+                if value in url:
+                    problems.append("request url carries the live %s value" % name)
+            if SK_TOKEN_RE.search(url):
+                problems.append("request url carries sk- key material")
+        return problems
 
     def _browser_run_demo(self, cdp):
         demo_url = base_url(self.port) + "/"
@@ -2086,8 +2198,10 @@ def main(argv=None):
     if not stage_dir.is_dir():
         print("PREFLIGHT ERROR: --stage-dir %s is not a directory" % args.stage_dir)
         return 2
-    if not (1 <= args.port <= 65534):
-        print("PREFLIGHT ERROR: --port must be 1..65534")
+    if not (1 <= args.port <= 65533):
+        print("PREFLIGHT ERROR: --port must be 1..65533 (the keyless "
+              "check-8 container uses port+1 and the browser debug port "
+              "uses port+2, which must stay <= 65535)")
         return 2
     if args.browser_path and not Path(args.browser_path).is_file():
         print("PREFLIGHT ERROR: --browser-path %s is not a file" % args.browser_path)

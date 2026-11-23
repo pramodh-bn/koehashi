@@ -22,8 +22,10 @@ not for its own compiled bytecode in __pycache__.
 
 import json
 import os
+import socket
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -541,6 +543,189 @@ class SecretPatternTests(unittest.TestCase):
     def test_mask_replaces_env_assignment(self):
         self.assertEqual("-e TEST_VAR=***",
                          stage1.mask("-e TEST_VAR=abcdef123456"))
+
+
+class RequestOriginTests(unittest.TestCase):
+    """The check 9 same-origin false pass from the re-review: string
+    prefix matching accepted http://127.0.0.1:<port>@vendor.example/collect
+    even though its actual host is vendor.example."""
+
+    PORT = 18080
+
+    def test_same_origin_allowed(self):
+        for url in ("http://127.0.0.1:18080/turns",
+                    "http://127.0.0.1:18080/",
+                    "http://127.0.0.1:18080/turns/t_1/sign.mp4",
+                    "http://127.0.0.1:18080/turns?limit=50&offset=0",
+                    "http://127.0.0.1:18080/app.js"):
+            self.assertIsNone(stage1.request_origin_problem(url, self.PORT),
+                              url)
+
+    def test_browser_internal_allowed(self):
+        for url in ("data:text/plain,hi", "blob:https://example.com/x",
+                    "about:blank"):
+            self.assertIsNone(stage1.request_origin_problem(url, self.PORT),
+                              url)
+
+    def test_userinfo_trick_is_cross_origin(self):
+        # string-prefix-matches the service base, but the real host is
+        # vendor.example - the exact probe from the re-review
+        url = "http://127.0.0.1:%d@vendor.example/collect" % self.PORT
+        self.assertTrue(url.startswith("http://127.0.0.1:%d" % self.PORT))
+        problem = stage1.request_origin_problem(url, self.PORT)
+        self.assertIsNotNone(problem)
+        self.assertIn("cross-origin", problem)
+        self.assertIn("vendor.example", problem)
+
+    def test_lookalike_host_is_cross_origin(self):
+        problem = stage1.request_origin_problem(
+            "http://127.0.0.1.evil.com/collect", self.PORT)
+        self.assertIsNotNone(problem)
+
+    def test_other_port_is_cross_origin(self):
+        problem = stage1.request_origin_problem(
+            "http://127.0.0.1:18081/turns", self.PORT)
+        self.assertIsNotNone(problem)
+
+    def test_default_port_is_not_the_service_port(self):
+        # no explicit port: http means effective port 80, not 18080
+        self.assertIsNotNone(stage1.request_origin_problem(
+            "http://127.0.0.1/turns", self.PORT))
+        # https to the service port is still cross-origin (scheme differs)
+        self.assertIsNotNone(stage1.request_origin_problem(
+            "https://127.0.0.1:%d/turns" % self.PORT, self.PORT))
+        # https default port 443 likewise
+        self.assertIsNotNone(stage1.request_origin_problem(
+            "https://127.0.0.1/collect", self.PORT))
+
+    def test_other_schemes_rejected(self):
+        for url in ("file:///etc/passwd", "ftp://127.0.0.1/x", "//x/", ""):
+            self.assertIsNotNone(
+                stage1.request_origin_problem(url, self.PORT), url)
+
+
+class FakeWebSocket(object):
+    """Scripted WebSocket for drain tests: returns queued frames, then
+    times out forever, like a DevTools socket with no traffic."""
+
+    def __init__(self, frames):
+        self.frames = list(frames)
+        self.timeouts = []
+
+    def send_text(self, text):
+        pass
+
+    def recv_text(self):
+        if self.frames:
+            frame = self.frames.pop(0)
+            if isinstance(frame, Exception):
+                raise frame
+            return frame
+        raise socket.timeout()
+
+    def set_recv_timeout(self, seconds):
+        self.timeouts.append(seconds)
+
+    def restore_recv_timeout(self):
+        self.timeouts.append(stage1.WebSocket.DEFAULT_RECV_TIMEOUT_S)
+
+    def close(self):
+        pass
+
+
+def request_event(url):
+    return {"method": "Network.requestWillBeSent",
+            "params": {"request": {"url": url}, "requestId": "r"}}
+
+
+class DrainEventsTests(unittest.TestCase):
+    """The delayed-request false pass from the re-review: events that
+    arrive after the last command response were never read. The final
+    drain must keep reading through a quiet window and collect them."""
+
+    def test_drain_collects_delayed_events(self):
+        frames = [json.dumps({"id": 999, "result": {}}),   # stale response
+                  socket.timeout(),
+                  json.dumps(request_event("http://127.0.0.1:18080/turns"))]
+        ws = FakeWebSocket(frames)
+        cdp = stage1.CDP(ws)
+        before = len(cdp.events)
+        collected = cdp.drain_events(quiet_s=0.05, max_s=0.5)
+        self.assertEqual(1, collected)
+        self.assertEqual(before + 1, len(cdp.events))
+        self.assertEqual("Network.requestWillBeSent", cdp.events[-1]["method"])
+        # the socket timeout is shortened for the drain and restored after
+        self.assertIn(0.5, ws.timeouts)
+        self.assertIn(stage1.WebSocket.DEFAULT_RECV_TIMEOUT_S, ws.timeouts)
+
+    def test_drain_quits_after_quiet_window(self):
+        # no frames at all: the drain must end after the quiet window,
+        # not hang until the max bound
+        ws = FakeWebSocket([])
+        start = time.monotonic()
+        collected = stage1.CDP(ws).drain_events(quiet_s=0.1, max_s=30)
+        elapsed = time.monotonic() - start
+        self.assertEqual(0, collected)
+        self.assertLess(elapsed, 5, "drain should quit after quiet_s")
+
+
+class NetworkProblemsTests(unittest.TestCase):
+    """The harness-level network assertion: cross-origin classification
+    by parsed origin, and key checks on every request url - a same-origin
+    query string carrying a live key value must still be flagged."""
+
+    def make_harness(self):
+        return stage1.Harness(Path("harness/testdata/stub-stage-1"), 18080)
+
+    def test_same_origin_only(self):
+        cdp = stage1.CDP(FakeWebSocket([]))
+        cdp.events = [request_event("http://127.0.0.1:18080/turns"),
+                      request_event("http://127.0.0.1:18080/turns/t_1/sign.mp4")]
+        self.assertEqual([], self.make_harness().network_problems(cdp))
+
+    def test_delayed_cross_origin_event_flagged(self):
+        # the event only arrives after the flow (drained post-run);
+        # the assertion must still flag it
+        cdp = stage1.CDP(FakeWebSocket([]))
+        cdp.events = [request_event("http://127.0.0.1:18080/turns"),
+                      request_event("https://vendor.example/collect?t=1.5")]
+        problems = self.make_harness().network_problems(cdp)
+        self.assertEqual(1, len(problems))
+        self.assertIn("cross-origin", problems[0])
+        self.assertIn("vendor.example", problems[0])
+
+    def test_userinfo_event_flagged(self):
+        cdp = stage1.CDP(FakeWebSocket([]))
+        cdp.events = [request_event(
+            "http://127.0.0.1:18080@vendor.example/collect")]
+        problems = self.make_harness().network_problems(cdp)
+        self.assertEqual(1, len(problems))
+        self.assertIn("vendor.example", problems[0])
+
+    def test_live_key_in_same_origin_url_flagged(self):
+        # the early continue used to skip key checks for same-origin urls
+        with mock.patch.dict(os.environ,
+                              {"SIGNAPSE_API_KEY": "LiveKeyValue123456"}):
+            cdp = stage1.CDP(FakeWebSocket([]))
+            cdp.events = [request_event(
+                "http://127.0.0.1:18080/turns?leak=LiveKeyValue123456")]
+            problems = self.make_harness().network_problems(cdp)
+        self.assertTrue(any("live SIGNAPSE_API_KEY value" in p
+                            for p in problems))
+
+    def test_key_shaped_material_in_url_flagged(self):
+        cdp = stage1.CDP(FakeWebSocket([]))
+        cdp.events = [request_event(
+            "http://127.0.0.1:18080/turns?token=" + assemble("sk-", "abc123456"))]
+        problems = self.make_harness().network_problems(cdp)
+        self.assertTrue(any("sk- key material" in p for p in problems))
+
+    def test_non_request_events_ignored(self):
+        cdp = stage1.CDP(FakeWebSocket([]))
+        cdp.events = [{"method": "Network.responseReceived",
+                       "params": {"response": {"url": "https://x.example/"}}},
+                      {"method": "Page.frameNavigated", "params": {}}]
+        self.assertEqual([], self.make_harness().network_problems(cdp))
 
 
 class PageWiringTests(unittest.TestCase):
