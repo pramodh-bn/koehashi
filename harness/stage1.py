@@ -845,15 +845,18 @@ def adapt_run_command(run_cmd, port):
             continue
         final_tokens.append(token)
         idx += 1
+    extra_opts = []
     if not replaced_name:
-        final_tokens.append("--name")
-        final_tokens.append(CONTAINER_NAME)
-    run_cmd = " ".join(final_tokens)
-
-    # vendor keys from the harness environment, as plain -e NAME
+        extra_opts.extend(["--name", CONTAINER_NAME])
     for name in KEY_NAMES:
         if os.environ.get(name):
-            run_cmd += " -e " + name
+            extra_opts.extend(["-e", name])
+
+    # insert extra options before the image (right after `docker run`)
+    insert_at = 2 if len(final_tokens) >= 2 and final_tokens[0] == "docker" and final_tokens[1] == "run" else 0
+    final_tokens = final_tokens[:insert_at] + extra_opts + final_tokens[insert_at:]
+    run_cmd = " ".join(final_tokens)
+
     return run_cmd, container_port, None
 
 
