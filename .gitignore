@@ -5,3 +5,8 @@ __pycache__/
 .pytest_cache/
 stage-1/data/
 stage-1/turns.log
+stage-3/data/
+stage-3/turns.log
+stage-4/data/
+stage-4/turns.log
+*.log
