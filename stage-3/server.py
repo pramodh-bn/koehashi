@@ -100,9 +100,7 @@ HTML_PAGE = """<!DOCTYPE html>
       </div>
       <div class="avatar-box">
         <div class="avatar-label">Napster Face Video Window (Live WebRTC Session)</div>
-        <div style="padding: 12px; background: #111; color: #fff; border-radius: 6px; font-size: 0.9em;">
-          Live WebRTC Agent Connected: Pramodh &amp; Maya Session
-        </div>
+        <video id="avatar-video" class="avatar-video" src="/avatar.mp4" playsinline muted autoplay loop controls></video>
       </div>
 
       <form id="turn-form" action="/turns" method="post">

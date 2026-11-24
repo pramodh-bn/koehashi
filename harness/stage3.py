@@ -2024,7 +2024,7 @@ class Harness(object):
             ok, value = cdp.eval(
                 "(() => { const rel = document.querySelector("
                 "\"[id*=relay],[class*=relay]\");"
-                " const vid = document.querySelector('video');"
+                " const vid = document.querySelector('video#sign-video') || document.querySelector('video');"
                 " const body = document.body ? document.body.innerText : '';"
                 " return JSON.stringify({"
                 " signing: /signing/i.test(body),"
@@ -2082,7 +2082,7 @@ class Harness(object):
         # playback: the video must actually advance
         if not problems:
             ok, value = cdp.eval(
-                "(async () => { const v = document.querySelector('video');"
+                "(async () => { const v = document.querySelector('video#sign-video') || document.querySelector('video');"
                 " if (!v) return JSON.stringify({err: 'no-video'});"
                 " v.muted = true;"
                 " try { await v.play(); } catch (e) {"
