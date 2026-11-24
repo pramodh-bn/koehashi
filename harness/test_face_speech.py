@@ -130,6 +130,67 @@ class PageContractTests(unittest.TestCase):
         self.assertIn("napsterCompanionApiSDK", js)
 
 
+class MicUxTests(unittest.TestCase):
+    """Web Speech mic UX: each Start replaces the prior transcript (no stale
+    append), Stop/onend resets for a fresh session, clear statuses, and the
+    typed /turns path is untouched."""
+
+    def setUp(self):
+        self.js = server.HTML_PAGE
+        self.low = server.HTML_PAGE.lower()
+
+    def test_old_stale_append_removed(self):
+        # The bug under fix: finalizeTranscript appended, so repeated phrases
+        # accumulated. That concatenation pattern must no longer exist.
+        self.assertNotIn("previous + ' ' + transcript", server.HTML_PAGE)
+
+    def test_decide_box_value_replaces_prior_speech(self):
+        # A pure helper decides the target box value. The replace branch exists
+        # (fresh dictation replaces prior speech or empty box) and the preserve
+        # branch exists (user-typed/edited text is kept and extended).
+        self.assertIn("function decideBoxValue", self.js)
+        self.assertIn("replaced: true", self.js)
+        self.assertIn("replaced: false", self.js)
+
+    def test_start_resets_session_state(self):
+        # An explicit Start clears the previous session's accumulation so the
+        # new dictation replaces, not re-appends to, the prior transcript.
+        self.assertIn("sessionActive = true", self.js)
+        self.assertIn("sessionHasSpeech = false", self.js)
+        self.assertIn("sessionTranscript = ''", self.js)
+
+    def test_stop_and_onend_reset_for_fresh_session(self):
+        # Stop ends the recognizer; onend finalizes then resets so the next
+        # Start is clean.
+        self.assertIn("recognizer.stop()", self.js)
+        self.assertIn("finalizeSession()", self.js)
+        self.assertIn("function resetSession", self.js)
+
+    def test_clear_statuses_present(self):
+        for marker in ("Listening… speak now.",
+                       "Replaced the prior speech",
+                       "Kept your typed text",
+                       "Stopped. No speech captured.",
+                       "Microphone not allowed",
+                       "Speech-to-text is not supported"):
+            self.assertIn(marker, server.HTML_PAGE)
+
+    def test_typed_path_and_wiring_untouched(self):
+        # The typed fallback and harness check-9 wiring remain intact alongside
+        # the new mic logic.
+        self.assertIn("form id=\"turn-form\"", self.js)
+        self.assertIn("fetch('/turns'", self.js)
+        self.assertIn("id=\"mic-btn\"", self.js)
+        self.assertIn("webkitSpeechRecognition", self.js)
+
+    def test_no_cross_origin_and_no_keys(self):
+        # Mic logic stays client-side only: no http(s) vendor URLs, no keys.
+        self.assertNotIn("https://", self.js)
+        self.assertNotIn("http://", self.js)
+        for name in KEY_NAMES():
+            self.assertNotIn(name, self.js)
+
+
 class WebrtcSessionTests(unittest.TestCase):
     """create_webrtc_session must proxy a webrtc connection and return only the
     token + connection id - never the API key."""

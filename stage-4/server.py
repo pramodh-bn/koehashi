@@ -200,6 +200,17 @@ HTML_PAGE = """<!DOCTYPE html>
     const SpeechRecognitionImpl = window.SpeechRecognition || window.webkitSpeechRecognition;
     let recognizer = null;
     let listening = false;
+    // Box value written by the most recent completed speech session. Used to
+    // tell "the box currently holds only our prior dictation" (so we replace
+    // it) from "the box holds user-typed/edited text we must preserve".
+    let lastSpokenText = '';
+    let sessionActive = false;
+    let sessionHasSpeech = false;
+    let sessionTranscript = '';
+
+    function setMicStatus(text) {
+      micStatus.textContent = text;
+    }
 
     function setListening(on) {
       listening = on;
@@ -207,11 +218,50 @@ HTML_PAGE = """<!DOCTYPE html>
       micBtn.classList.toggle('listening', on);
     }
 
-    function finalizeTranscript(transcript) {
-      // Put recognized words into the box where the user can review/edit.
-      const previous = input.value.trim();
-      input.value = previous ? previous + ' ' + transcript : transcript;
-      input.focus();
+    // Decide what the editable box should hold for a fresh dictation session.
+    //   previousBox   : the textarea's current value
+    //   priorSpeech   : the box value our last completed speech session wrote
+    //   newTranscript : the words captured in this new session
+    // Returns {value, replaced}: when the box still holds only our prior speech
+    // (or is empty) we REPLACE it with the new dictation (no stale accumulation
+    // across sessions); when the user has typed/edited other text we PRESERVE it
+    // and extend it with the new dictation.
+    function decideBoxValue(previousBox, priorSpeech, newTranscript) {
+      const trimmedBox = String(previousBox || '').trim();
+      const trimmedPrior = String(priorSpeech || '').trim();
+      if (!trimmedBox || !trimmedPrior || trimmedBox === trimmedPrior) {
+        return { value: newTranscript, replaced: true };
+      }
+      return { value: String(previousBox).trimEnd() + ' ' + newTranscript, replaced: false };
+    }
+
+    // Reset the session machinery so a fresh Start begins from a clean slate.
+    // Status is left as set by the caller (finalizeSession/onerror).
+    function resetSession() {
+      sessionActive = false;
+      sessionHasSpeech = false;
+      sessionTranscript = '';
+      setListening(false);
+    }
+
+    function finalizeSession() {
+      if (sessionActive && sessionHasSpeech) {
+        const spoken = sessionTranscript.trim();
+        if (spoken) {
+          const out = decideBoxValue(input.value, lastSpokenText, spoken);
+          input.value = out.value;
+          lastSpokenText = out.value;
+          input.focus();
+          setMicStatus(out.replaced
+            ? 'Heard: "' + spoken + '". Replaced the prior speech — review, then Send.'
+            : 'Heard: "' + spoken + '". Kept your typed text and added to it — review, then Send.');
+        } else {
+          setMicStatus('Stopped. No speech captured.');
+        }
+      } else if (sessionActive) {
+        setMicStatus('Stopped. No speech captured.');
+      }
+      resetSession();
     }
 
     if (!SpeechRecognitionImpl) {
@@ -221,46 +271,42 @@ HTML_PAGE = """<!DOCTYPE html>
     } else {
       micBtn.addEventListener('click', () => {
         if (listening) {
+          // Stop: end the session; onend finalizes and resets.
           recognizer.stop();
           return;
         }
+        // Start a fresh listening session: reset the prior session's state so
+        // this dictation replaces (never re-appends to) the last spoken text.
+        sessionActive = true;
+        sessionHasSpeech = false;
+        sessionTranscript = '';
         recognizer = new SpeechRecognitionImpl();
         recognizer.lang = 'en-US';
         recognizer.interimResults = false;
         recognizer.maxAlternatives = 1;
-        recognizer.onstart = () => { setListening(true); micStatus.textContent = 'Listening… speak now.'; };
+        recognizer.onstart = () => { setListening(true); setMicStatus('Listening… speak now.'); };
         recognizer.onerror = (event) => {
+          sessionActive = false;
           setListening(false);
           if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-            micStatus.textContent = 'Microphone not allowed. Type your message instead.';
+            setMicStatus('Microphone not allowed. Type your message instead.');
           } else if (event.error === 'no-speech') {
-            micStatus.textContent = 'No speech heard. Type your message instead.';
+            setMicStatus('No speech heard. Type your message instead.');
           } else {
-            micStatus.textContent = 'Speech-to-text error: ' + event.error + '. Type your message instead.';
+            setMicStatus('Speech-to-text error: ' + event.error + '. Type your message instead.');
           }
         };
         recognizer.onend = () => {
-          setListening(false);
-          // Don't overwrite an on-screen error/denial notice; otherwise reset
-          // the helper line back to the neutral hint.
-          const msg = micStatus.textContent;
-          const toldUser = msg.indexOf('error') !== -1 ||
-            msg.indexOf('not allowed') !== -1 ||
-            msg.indexOf('No speech') !== -1;
-          if (!toldUser) {
-            micStatus.textContent = 'Mic transcript appears in the box; you can edit or retype it.';
-          }
+          // Fires after Stop or when the recognizer naturally ends; finalize
+          // then fully reset so the next Start is clean.
+          finalizeSession();
         };
         recognizer.onresult = (event) => {
-          let transcript = '';
           for (let i = event.resultIndex; i < event.results.length; i++) {
             if (event.results[i].isFinal) {
-              transcript += event.results[i][0].transcript;
+              sessionHasSpeech = true;
+              sessionTranscript += event.results[i][0].transcript;
             }
-          }
-          if (transcript.trim()) {
-            finalizeTranscript(transcript.trim());
-            micStatus.textContent = 'Heard: "' + transcript.trim() + '". Review it, then Send to Relay.';
           }
         };
         recognizer.start();
