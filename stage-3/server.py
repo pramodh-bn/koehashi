@@ -38,6 +38,10 @@ if MOCK_ENABLED:
         os.environ["NAPSTER_BASE_URL"] = f"http://127.0.0.1:{_mock_port}/napster"
     if not os.environ.get("SIGNAPSE_BASE_URL"):
         os.environ["SIGNAPSE_BASE_URL"] = f"http://127.0.0.1:{_mock_port}/signapse"
+    # Mock mode needs a Napster agent id so the session path is exercised;
+    # the mock accepts any agent id. Never a real/secret value.
+    if not os.environ.get("NAPSTER_AGENT_ID"):
+        os.environ["NAPSTER_AGENT_ID"] = "mock-agent-1"
     sys.stderr.write(f"Mock vendor enabled on port {_mock_port}\n")
 
 # In-memory store
@@ -495,13 +499,19 @@ class RelayHandler(BaseHTTPRequestHandler):
             "created_at": now_iso
         }
 
+        # Snapshot the pristine creation record for the synchronous 202 response
+        # before the async worker starts, so the body is always state "relaying"
+        # even though the worker may mark the turn failed moments later (e.g. a
+        # fast keyless vendor failure). The stored record still evolves in place.
+        response_record = copy.deepcopy(turn_record)
+
         with lock:
             turns_db[turn_id] = turn_record
             turns_order.append(turn_id)
 
         threading.Thread(target=background_turn_worker, args=(turn_id, input_val), daemon=True).start()
 
-        self.send_json(202, turn_record)
+        self.send_json(202, response_record)
 
     def log_message(self, format, *args):
         # Silence default request access logs to keep docker logs clean for JSON records

@@ -147,7 +147,7 @@ class MockVendorHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
-        if path.startswith("/napster/public/connections/"):
+        if path.startswith("/napster/public/connections/") or path.startswith("/napster/public/agents/"):
             api_key = self.headers.get("X-Api-Key")
             if not api_key:
                 self.send_json(401, {"error": "Unauthorized", "message": "Missing X-Api-Key"})
