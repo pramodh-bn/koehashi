@@ -16,17 +16,22 @@ from vendors import NapsterClient, SignapseClient, ProviderError, SYSTEM_PROMPT
 PORT = int(os.environ.get("PORT", "8080"))
 
 # Live Napster face (WebRTC): the browser renders the agent's audio/video
-# avatar via Napster's official Web SDK / a documented native signaling path.
-# This service (1) exposes POST /face-session, which calls the Napster WebRTC
-# endpoint (POST /public/agents/{agentId}/connections, channelType "webrtc")
-# and returns ONLY the short-lived connection token to the browser (the API
-# key never leaves the server) - the initial handoff is routed through our
-# service, never a direct client-to-Napster call; and (2) keeps the avatar's
-# status honest: shown only once the SDK has genuinely established a session
-# and media track, else a clear "not available" reason. No SDK bundle is
-# shipped or vendored in this repository; a verified SDK must be supplied
-# same-origin by the operator (see stage-4/RUN.md). No static placeholder is
-# ever presented as a live face.
+# avatar through Napster's official Web SDK
+# (@touchcastllc/napster-companion-api v2.0.0, vendored unmodified at
+# lib/napster-sdk.js with provenance in lib/PROVENANCE.md and served
+# same-origin). This service (1) serves that bundle same-origin, (2) exposes
+# POST /face-session, which calls the Napster WebRTC endpoint
+# (POST /public/agents/{agentId}/connections, channelType "webrtc") and returns
+# ONLY the short-lived token + connection id (the API key never leaves the
+# server), and (3) keeps the avatar status honest: "live" only once the SDK
+# reports the avatar ready, else a clear "not available" reason.
+#
+# The SDK opens a WebRTC signaling websocket (wss://avatar-signaling.napster.ai)
+# to Napster. That external connection is the one documented exception to the
+# page's same-origin rule, so it is OPT-IN: the SDK script is not requested and
+# no signaling socket is opened until the visitor presses "Connect live face".
+# Deterministic mock mode (mock vendors / harness) disables the button entirely,
+# so the automated page never makes a cross-origin request.
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -56,6 +61,12 @@ if MOCK_ENABLED:
     if not os.environ.get("NAPSTER_AGENT_ID"):
         os.environ["NAPSTER_AGENT_ID"] = "mock-agent-1"
     sys.stderr.write(f"Mock vendor enabled on port {_mock_port}\n")
+
+# Face mode: "live" only against the real (https) Napster API; any mock vendor
+# or non-https base URL is "mock", where the live-face button stays disabled so
+# the page is deterministic and never leaves its own origin.
+_napster_base = os.environ.get("NAPSTER_BASE_URL", "https://napster-api.napster.com")
+FACE_MODE = "live" if (not MOCK_ENABLED and _napster_base.startswith("https://")) else "mock"
 
 # In-memory store
 lock = threading.Lock()
@@ -127,9 +138,10 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="avatar-label">Napster Live Face</div>
         <div id="napster-avatar" class="napster-avatar-slot"></div>
         <div id="face-status" class="face-unavailable">
-          <div class="face-title" id="face-status-title">Napster live face — connecting…</div>
-          <div id="face-status-detail">Requesting a validated WebRTC agent session before showing a live avatar. It appears only once the session is genuinely ready.</div>
+          <div class="face-title" id="face-status-title">Napster live face — not connected</div>
+          <div id="face-status-detail">Press "Connect live face" to start the Napster WebRTC avatar.</div>
         </div>
+        <button type="button" id="face-connect" style="margin-top:6px">Connect live face</button>
       </div>
 
       <form id="turn-form" action="/turns" method="post">
@@ -336,26 +348,22 @@ HTML_PAGE = """<!DOCTYPE html>
     }
 
     // ---- Napster live face (WebRTC) ----
-    // Architecture (per Napster's Realtime agent WebRTC flow, see stage-4/RUN.md):
-    //  1. The browser never holds the API key. It asks the same-origin
-    //     POST /face-session for an ephemeral connection token; the server
-    //     obtains it from the vendor (POST /public/agents/{id}/connections,
-    //     channelType "webrtc") and returns token + connection id only.
-    //  2. A verified browser SDK / documented native signaling path consumes
-    //     that token and renders the agent's audio/video avatar into the
-    //     #napster-avatar slot.
-    // BLOCKER: the official Napster Web SDK bundle could not be runtime-verified
-    // in this container (no browser session and no valid agent/credentials to
-    // confirm the audio/video media track), so it is deliberately NOT shipped or
-    // vendored here. Until an operator places a verified SDK bundle at a
-    // same-origin path (which then sets a `window.<sdk>` global) or supplies a
-    // validated native signaling handoff, the face stays in an honest
-    // "not available" state. The handoff wiring below is real and ready to use
-    // the moment a verified SDK is present; otherwise it reports why no face is
-    // shown. No static placeholder is ever presented as a live face.
+    // The API key lives only on the server. On an explicit click the page
+    //  1. loads the official Napster Web SDK (@touchcastllc/napster-companion-api
+    //     v2.0.0, vendored unmodified, served SAME-ORIGIN at /lib/napster-sdk.js;
+    //     provenance in stage-4/lib/PROVENANCE.md),
+    //  2. the SDK asks the same-origin POST /face-session for an ephemeral token,
+    //  3. and the SDK then opens its WebRTC signaling websocket to Napster
+    //     (wss://avatar-signaling.napster.ai) - the one documented external
+    //     connection, made only after the visitor opts in.
+    // "Live" is reported only when the SDK fires onAvatarReady (readyVideo) AND a
+    // live remote video track is attached to the avatar slot; otherwise the honest "not available" reason is shown. In deterministic
+    // mock mode the button is disabled and nothing leaves this origin.
+    const FACE_MODE = '__FACE_MODE__';
     const faceStatus = document.getElementById('face-status');
     const faceStatusTitle = document.getElementById('face-status-title');
     const faceStatusDetail = document.getElementById('face-status-detail');
+    const faceConnect = document.getElementById('face-connect');
     const napsterAvatarSlot = document.getElementById('napster-avatar');
 
     function setFace(live, title, detail) {
@@ -375,50 +383,92 @@ HTML_PAGE = """<!DOCTYPE html>
       return data.token;
     }
 
-    // Official Napster SDK global, when the operator has placed a verified,
-    // same-origin SDK bundle that defines it. (Documented in stage-4/RUN.md.)
-    const SDK = window.napsterCompanionApiSDK;
-    if (SDK && typeof SDK.init === 'function') {
-      // A verified SDK is present. Sign it is an HTTPS/localhost page (the SDK
-      // needs the mic via getUserMedia) and that a validated agent sits behind
-      // /face-session. The face is reported "available" only once the SDK has
-      // genuinely established a session and avatar/media track (onAvatarReady).
+    function loadFaceSdk() {
+      if (window.napsterCompanionApiSDK) return Promise.resolve(window.napsterCompanionApiSDK);
+      return new Promise((resolve, reject) => {
+        const el = document.createElement('script');
+        el.src = '/lib/napster-sdk.js';
+        el.onload = () => window.napsterCompanionApiSDK
+          ? resolve(window.napsterCompanionApiSDK)
+          : reject(new Error('the SDK bundle loaded but exposed no napsterCompanionApiSDK global'));
+        el.onerror = () => reject(new Error('the same-origin SDK bundle could not be loaded'));
+        document.head.appendChild(el);
+      });
+    }
+
+    // True once the avatar slot holds a <video> whose stream carries a live
+    // video track (polled up to ~15s after the SDK reports the avatar ready).
+    function awaitRemoteMedia() {
+      return new Promise((resolve) => {
+        const deadline = Date.now() + 15000;
+        (function poll() {
+          const v = napsterAvatarSlot.querySelector('video');
+          const stream = v && v.srcObject;
+          const tracks = stream && stream.getVideoTracks ? stream.getVideoTracks() : [];
+          if (tracks.some((t) => t.readyState === 'live') || (v && v.readyState >= 2 && v.videoWidth > 0)) { resolve(true); return; }
+          if (Date.now() > deadline) { resolve(false); return; }
+          setTimeout(poll, 500);
+        })();
+      });
+    }
+
+    async function connectFace() {
+      faceConnect.disabled = true;
       setFace(false, 'Napster live face — connecting…',
         'Requesting a validated WebRTC agent session before showing a live avatar. ' +
         'It appears only once the session is genuinely ready.');
-      SDK.init(getFaceToken, {
-        layout: { type: 'inline', mountContainer: napsterAvatarSlot },
-        style: { view: 'rectangle', accentColor: '#004085', className: 'napster-avatar-inner' },
-        button: { display: 'start' },
-        onReady: () => {},
-        onAvatarReady: () => {
-          setFace(true, 'Napster live face — connected',
-            'The live Napster agent session is established and rendering.' +
-            (window.isSecureContext ? '' : ' (Note: a secure/localhost origin is required for audio.)'));
-        },
-        onSessionStatusChange: (change) => {
-          setFace(false, 'Napster live face — connecting…',
-            'Live session status: ' + String((change && change.status) || change));
-        },
-        onError: (err) => {
-          setFace(false, 'Napster live face — not available',
-            'No validated session could be established: ' +
-            String((err && err.message) || err || 'unknown error'));
-        },
-      }).then((instance) => {
-        window.__napsterFaceInstance = instance;
-      }).catch((err) => {
+      try {
+        const SDK = await loadFaceSdk();
+        if (typeof SDK.init !== 'function') throw new Error('the SDK exposes no init()');
+        // Needs an HTTPS/localhost page (mic via getUserMedia) and a valid
+        // agent behind /face-session.
+        window.__napsterFaceInstance = await SDK.init(getFaceToken, {
+          layout: { type: 'inline', mountContainer: napsterAvatarSlot },
+          style: { view: 'rectangle', accentColor: '#004085', className: 'napster-avatar-inner' },
+          button: { display: 'start' },
+          onReady: () => {},
+          onAvatarReady: () => {
+            // Trust the SDK event only once a real remote video track is
+            // actually attached; a ready event without media is not a face.
+            awaitRemoteMedia().then((ok) => {
+              if (ok) {
+                setFace(true, 'Napster live face — connected',
+                  'The live Napster agent session is established and rendering.' +
+                  (window.isSecureContext ? '' : ' (Note: a secure/localhost origin is required for audio.)'));
+              } else {
+                setFace(false, 'Napster live face — not available',
+                  'The SDK reported the avatar ready but no remote video track arrived, so no live face is shown.');
+                faceConnect.disabled = false;
+              }
+            });
+          },
+          onSessionStatusChange: (change) => {
+            setFace(false, 'Napster live face — connecting…',
+              'Live session status: ' + String((change && change.status) || change));
+          },
+          onError: (err) => {
+            faceConnect.disabled = false;
+            setFace(false, 'Napster live face — not available',
+              'No validated session could be established: ' +
+              String((err && err.message) || err || 'unknown error'));
+          },
+        });
+      } catch (err) {
+        faceConnect.disabled = false;
         setFace(false, 'Napster live face — not available',
           'Could not start the Napster face session: ' +
           String((err && err.message) || err || 'unknown error'));
-      });
+      }
+    }
+
+    if (FACE_MODE === 'live') {
+      faceConnect.addEventListener('click', connectFace);
     } else {
-      // No verified SDK is loaded same-origin. Honest, documented blocker.
+      faceConnect.disabled = true;
       setFace(false, 'Napster live face — not available',
-        'No verified Napster Web SDK is present on a same-origin path, so no live ' +
-        'face is shown. The server-side face handoff (/face-session) is wired; add a ' +
-        'verified SDK bundle or a documented native signaling path (see RUN.md) to ' +
-        'interact with it. This is the honest state, not a placeholder.');
+        'Deterministic mock mode: the live WebRTC face is disabled so this page never ' +
+        'leaves its own origin. Run against the real Napster API to connect the live ' +
+        'face. This is the honest state, not a placeholder.');
     }
   </script>
 </body>
@@ -496,8 +546,25 @@ class RelayHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"status": "ok"})
             return
 
+        if path == "/lib/napster-sdk.js":
+            # Official Napster Web SDK, vendored unmodified and served
+            # same-origin (provenance: lib/PROVENANCE.md). Loaded by the page
+            # only after the visitor presses "Connect live face".
+            sdk_path = os.path.join(BASE_DIR, "lib", "napster-sdk.js")
+            if not os.path.isfile(sdk_path):
+                self.send_error_json(404, "not_found", "SDK asset not found")
+                return
+            file_size = os.path.getsize(sdk_path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(file_size))
+            self.end_headers()
+            with open(sdk_path, "rb") as sf:
+                self.wfile.write(sf.read())
+            return
+
         if path == "/":
-            body = HTML_PAGE.encode("utf-8")
+            body = HTML_PAGE.replace("__FACE_MODE__", FACE_MODE).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))

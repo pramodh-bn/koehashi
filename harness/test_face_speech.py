@@ -4,8 +4,9 @@ These tests are pure and deterministic - no docker, browser, live vendor, or
 network. They import the stage-4 service and vendor modules to read pure
 helpers/literals, and assert:
 
-  * the page loads the official Napster Web SDK from a SAME-ORIGIN path
-    (/lib/napster-sdk.js), mounts the avatar into #napster-avatar, and wires
+  * the page lazily loads the official Napster Web SDK from a SAME-ORIGIN path
+    (/lib/napster-sdk.js) on an explicit click, mounts the avatar into
+    #napster-avatar, and wires
     a face-status element that reports "connecting/available/unavailable"
     honestly - it never of a live face before a real session is established;
   * the Web SDK bundle is vendored locally (valid standalone JS exposing the
@@ -77,12 +78,30 @@ class PageContractTests(unittest.TestCase):
         self.assertNotIn("https://", self.html)
         self.assertNotIn("http://", self.html)
 
-    def test_no_sdk_bundle_is_shipped(self):
-        # Per the honest blocker policy, no unverified third-party SDK bundle is
-        # vendored or loaded by the page. The client wires the handoff and keeps
-        # an honest "not available" state until a verified SDK is supplied.
-        self.assertNotIn('napster-sdk.js', self.html)
+    def test_sdk_is_lazy_and_same_origin(self):
+        # The vendored SDK is loaded only after an explicit click, from a
+        # same-origin path - never by a static <script> tag - so the page makes
+        # no SDK request and opens no signaling socket on its own.
+        self.assertNotRegex(self.html, r"(?i)<script[^>]+src=")
+        self.assertIn("el.src = '/lib/napster-sdk.js'", self.html)
+        self.assertIn("faceConnect.addEventListener('click', connectFace)", self.html)
+        self.assertIn('id="face-connect"', self.html)
         self.assertIn("not available", self.html.lower())
+
+    def test_live_status_requires_real_remote_video_track(self):
+        # onAvatarReady alone must not flip the UI to "connected": a live,
+        # attached remote video track is also required (honest face status).
+        self.assertIn("function awaitRemoteMedia()", self.html)
+        self.assertIn("awaitRemoteMedia().then", self.html)
+        self.assertIn("no remote video track arrived", self.html)
+
+    def test_mock_mode_disables_live_face(self):
+        # Deterministic mock mode: button disabled, honest explanation, and the
+        # live connect handler is only attached in 'live' mode.
+        self.assertIn("const FACE_MODE = '__FACE_MODE__'", self.html)
+        self.assertIn("faceConnect.disabled = true", self.html)
+        self.assertIn("Deterministic mock mode", self.html)
+        self.assertIn(server.FACE_MODE, ("live", "mock"))
 
     def test_face_handoff_wired_and_honest(self):
         # The server-side face handoff (same-origin POST /face-session) is wired,
@@ -209,8 +228,39 @@ class RouteContractTests(unittest.TestCase):
         source = SERVER_PY.read_text(encoding="utf-8")
         self.assertIn('path == "/face-session"', source)
         self.assertIn("create_webrtc_session()", source)
-        self.assertNotIn('path == "/lib/napster-sdk.js"', source)
-        self.assertNotIn("napster-sdk.js", source)
+        self.assertIn('path == "/lib/napster-sdk.js"', source)
+
+
+class VendoredSdkProvenanceTests(unittest.TestCase):
+    """The vendored bundle must be the unmodified official npm artifact."""
+
+    LIB = STAGE4 / "lib"
+
+    def _provenance(self):
+        return (self.LIB / "PROVENANCE.md").read_text(encoding="utf-8")
+
+    def test_bundle_matches_recorded_sha256_and_size(self):
+        import hashlib
+        data = (self.LIB / "napster-sdk.js").read_bytes()
+        prov = self._provenance()
+        self.assertIn(hashlib.sha256(data).hexdigest(), prov)
+        self.assertIn(str(len(data)), prov)
+
+    def test_provenance_names_official_package_and_license(self):
+        prov = self._provenance()
+        self.assertIn("@touchcastllc/napster-companion-api", prov)
+        self.assertIn("2.0.0", prov)
+        self.assertIn("MIT", prov)
+        self.assertTrue((self.LIB / "napster-companion-api.LICENSE").is_file())
+
+    def test_bundle_exposes_expected_global(self):
+        text = (self.LIB / "napster-sdk.js").read_text(encoding="utf-8")
+        self.assertIn("napsterCompanionApiSDK", text)
+
+    def test_bundle_embeds_no_credentials(self):
+        text = (self.LIB / "napster-sdk.js").read_text(encoding="utf-8")
+        for name in KEY_NAMES():
+            self.assertNotIn(name, text)
 
 
 if __name__ == "__main__":
