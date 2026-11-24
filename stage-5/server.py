@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
+import capacity
 import stage5
 from vendors import NapsterClient, SignapseClient, ProviderError, SYSTEM_PROMPT
 
@@ -523,6 +524,27 @@ def background_turn_worker(turn_id, input_text):
             turns_db[turn_id]["state"] = "ready"
 
 
+def _publish_queue(turn_id, queue):
+    with lock:
+        if turn_id in turns_db:
+            turns_db[turn_id]["queue"] = queue
+
+
+def _fail_turn(turn_id, _exc):
+    with lock:
+        if turn_id in turns_db:
+            turns_db[turn_id]["state"] = "failed"
+            turns_db[turn_id]["sign"]["status"] = "failed"
+
+
+# Single-flight relay/signing queue + Napster session cooldown (see
+# capacity.py). Mock mode defaults to no cooldown; live mode to 25s, override
+# with KOEHASHI_NAPSTER_COOLDOWN_SECONDS.
+gate = capacity.RelayGate(
+    background_turn_worker, _publish_queue,
+    capacity.resolve_cooldown(FACE_MODE == "mock"), on_error=_fail_turn)
+
+
 class RelayHandler(BaseHTTPRequestHandler):
     def send_json(self, status_code, data):
         body = json.dumps(data).encode("utf-8")
@@ -703,6 +725,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             # "not available" face state rather than a fake avatar.
             try:
                 token, connection_id = NapsterClient().create_webrtc_session()
+                gate.note_session_created()
             except ProviderError as exc:
                 self.send_error_json(
                     502 if exc.retryable else 503,
@@ -784,7 +807,9 @@ class RelayHandler(BaseHTTPRequestHandler):
                 "napster_minutes": 0,
                 "signapse_seconds": 0
             },
-            "created_at": now_iso
+            "created_at": now_iso,
+            "queue": {"status": "queued", "position": 1, "retry_after_seconds": None,
+                      "message": "queued - waiting for relay capacity"}
         }
 
         # Snapshot the pristine creation record for the synchronous 202 response
@@ -797,7 +822,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             turns_db[turn_id] = turn_record
             turns_order.append(turn_id)
 
-        threading.Thread(target=background_turn_worker, args=(turn_id, input_val), daemon=True).start()
+        gate.submit(turn_id, input_val)
 
         self.send_json(202, response_record)
 

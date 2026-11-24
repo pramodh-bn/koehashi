@@ -170,10 +170,14 @@ STAGE5_PAGE = """<!DOCTYPE html>
       <div class="controls" style="margin-top:10px">
         <button type="button" id="btn-run">Run this step</button>
         <button type="button" id="btn-next" disabled>Next step</button>
+        <button type="button" id="btn-run-all">Run all steps (relay only, queued)</button>
         <button type="button" id="btn-reset">Reset</button>
         <span id="sim-progress" class="meta"></span>
       </div>
       <div id="sim-error"></div>
+      <div class="meta" id="sim-queue"></div>
+      <div class="meta" id="sim-run-all-summary"></div>
+      <ol id="sim-queue-log" class="meta"></ol>
     </div>
 
     <div class="panels">
@@ -207,6 +211,12 @@ STAGE5_PAGE = """<!DOCTYPE html>
 
     const $ = (id) => document.getElementById(id);
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    // Honest queue status: while this service holds a turn back for relay capacity
+    // (single-flight queue / Napster session cooldown) say so instead of "relaying".
+    function waiting(turn) {
+      return !!(turn.queue && (turn.queue.status === 'queued' || turn.queue.status === 'waiting_cooldown'));
+    }
 
     function setState(el, state) {
       el.textContent = state;
@@ -257,7 +267,8 @@ STAGE5_PAGE = """<!DOCTYPE html>
       for (let i = 0; i < MAX_POLLS; i++) {
         const res = await fetch('/turns/' + turnId);
         const turn = await res.json();
-        setState(stateEl, turn.state);
+        setState(stateEl, waiting(turn) ? 'queued' : turn.state);
+        $('sim-queue').textContent = waiting(turn) ? turn.queue.message : '';
         if (until(turn)) return turn;
         if (turn.state === 'failed') return turn;
         await sleep(POLL_MS);
@@ -317,6 +328,75 @@ STAGE5_PAGE = """<!DOCTYPE html>
       }
     }
 
+    // Fire every step's relay request at once. The service queues them
+    // (single-flight) instead of rejecting with 409/429; each line reports its
+    // honest queue status, then the exact relay text, strictly in order.
+    async function runAll() {
+      if (running || !clips.length) return;
+      running = true;
+      ['btn-run', 'btn-next', 'btn-run-all'].forEach((id) => { $(id).disabled = true; });
+      resetPanels();
+      const log = $('sim-queue-log');
+      log.textContent = '';
+      const lines = clips.map((clip, i) => {
+        const li = document.createElement('li');
+        li.id = 'q-' + i;
+        li.textContent = clip.caption + ' — submitting…';
+        log.appendChild(li);
+        return li;
+      });
+      const statuses = [];
+      try {
+        const ids = await Promise.all(clips.map(async (clip, i) => {
+          const res = await fetch('/turns', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ input: clip.caption }),
+          });
+          statuses.push(res.status);
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok || !body.turn_id) throw new Error('step ' + (i + 1) + ' was refused: HTTP ' + res.status);
+          return body.turn_id;
+        }));
+        const done = new Array(clips.length).fill(false);
+        let exact = 0;
+        const order = [];
+        for (let tick = 0; tick < MAX_POLLS * 4 && done.some((d) => !d); tick++) {
+          for (let i = 0; i < clips.length; i++) {
+            if (done[i]) continue;
+            const turn = await (await fetch('/turns/' + ids[i])).json();
+            if (waiting(turn)) {
+              lines[i].textContent = clips[i].caption + ' — queued: ' + turn.queue.message;
+            } else if (turn.relay_text !== null && turn.relay_text !== undefined) {
+              const ok = turn.relay_text === clips[i].caption;
+              if (ok) exact += 1;
+              lines[i].textContent = clips[i].caption + ' — relayed: ' + turn.relay_text +
+                (ok ? ' (word-for-word)' : ' (differs)');
+              done[i] = true;
+              order.push(i);
+            } else if (turn.state === 'failed') {
+              lines[i].textContent = clips[i].caption + ' — failed (vendor error; not a local queue rejection)';
+              done[i] = true;
+              order.push(i);
+            } else {
+              lines[i].textContent = clips[i].caption + ' — ' + turn.state;
+            }
+          }
+          if (done.some((d) => !d)) await sleep(POLL_MS);
+        }
+        const accepted = statuses.filter((s) => s === 202).length;
+        const inOrder = order.every((v, k) => k === 0 || v > order[k - 1]);
+        $('sim-run-all-summary').textContent = 'Accepted ' + accepted + '/' + clips.length +
+          ' with HTTP 202 (none refused locally); relayed in order: ' + (inOrder ? 'yes' : 'no') +
+          '; word-for-word ' + exact + '/' + clips.length + '.';
+      } catch (err) {
+        $('sim-error').textContent = 'Run-all failed: ' + String((err && err.message) || err);
+      } finally {
+        running = false;
+        ['btn-run', 'btn-run-all'].forEach((id) => { $(id).disabled = false; });
+      }
+    }
+
     function nextStep() {
       if (running || index >= clips.length - 1) return;
       index += 1;
@@ -334,6 +414,7 @@ STAGE5_PAGE = """<!DOCTYPE html>
     }
 
     $('btn-run').addEventListener('click', runStep);
+    $('btn-run-all').addEventListener('click', runAll);
     $('btn-next').addEventListener('click', nextStep);
     $('btn-reset').addEventListener('click', resetAll);
 
@@ -344,6 +425,7 @@ STAGE5_PAGE = """<!DOCTYPE html>
         $('sim-error').textContent = 'Sample media missing: the pre-recorded clips are local-only and are not ' +
           'published with the repository. Mount them (see RUN.md) to run the simulation.';
         $('btn-run').disabled = true;
+        $('btn-run-all').disabled = true;
       }
     }).catch((err) => {
       $('sim-error').textContent = 'Could not load the sample manifest: ' + String(err);
