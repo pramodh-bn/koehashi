@@ -15,6 +15,17 @@ from vendors import NapsterClient, SignapseClient, ProviderError, SYSTEM_PROMPT
 
 PORT = int(os.environ.get("PORT", "8080"))
 
+# Honest Napster face capability flag.
+#
+# A real, live Napster Omniagent video face is a browser WebRTC media session
+# driven by the vendor's Web/WebRTC SDK against an authenticated agent with a
+# valid media token. This build has no such vendor SDK wired and no verified
+# session contract, so we never present a static placeholder as a live face.
+# When KOEHASHI_FACE_AVAILABLE=1 is set by an operator who has actually wired
+# a validated face session, the UI shows the live-face path; otherwise the UI
+# surfaces an explicit, honest "face not available" state instead of a fake.
+FACE_AVAILABLE = os.environ.get("KOEHASHI_FACE_AVAILABLE") == "1"
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 VIDEO_DIR = os.path.join(DATA_DIR, "videos")
@@ -65,6 +76,13 @@ HTML_PAGE = """<!DOCTYPE html>
     .avatar-box { margin-bottom: 16px; }
     .avatar-label { font-size: 0.85em; color: #555; margin-bottom: 4px; font-weight: 500; }
     .avatar-video { width: 100%; height: 180px; background: #111; border-radius: 6px; object-fit: cover; }
+    .face-unavailable { border: 1px solid #d6b3b3; background: #fdf3f3; border-radius: 6px; padding: 12px; font-size: 0.9em; color: #8a1f1f; }
+    .face-unavailable .face-title { font-weight: 600; }
+    .speak-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; }
+    .mic-btn { background: #0a7c54; }
+    .mic-btn:hover { background: #096a48; }
+    .mic-btn.listening { background: #d9534f; }
+    .mic-status { font-size: 0.85em; color: #555; font-style: italic; }
     textarea { width: 100%; box-sizing: border-box; border: 1px solid #ccc; border-radius: 6px; padding: 10px; font-size: 1em; resize: vertical; }
     button { background: #0066cc; color: #fff; border: none; border-radius: 6px; padding: 10px 18px; font-size: 1em; cursor: pointer; font-weight: 500; }
     button:hover { background: #0052a3; }
@@ -103,13 +121,17 @@ HTML_PAGE = """<!DOCTYPE html>
         <span class="badge">Voice & Text</span>
       </div>
       <div class="avatar-box">
-        <div class="avatar-label">Napster Face Video Window (Live WebRTC Session)</div>
-        <video id="avatar-video" class="avatar-video" src="/avatar.mp4" playsinline muted autoplay loop controls></video>
+        <div class="avatar-label">Napster Face</div>
+        <!--FACE_BLOCK--><!--FACE_BLOCK_END-->
       </div>
 
       <form id="turn-form" action="/turns" method="post">
-        <label for="message-input"><strong>Speak or type a message to relay:</strong></label><br>
-        <textarea id="message-input" name="input" rows="3" placeholder="Speak or type a message to relay..."></textarea><br><br>
+        <label for="message-input"><strong>Type a message to relay (or speak it with the mic):</strong></label>
+        <div class="speak-row">
+          <button type="button" id="mic-btn" class="mic-btn">🎤 Speak</button>
+          <span id="mic-status" class="mic-status">Mic transcript appears in the box; you can edit or retype it.</span>
+        </div>
+        <textarea id="message-input" name="input" rows="3" placeholder="Type or speak a message to relay..."></textarea><br><br>
         <button type="submit" id="submit-btn">Send to Relay</button>
       </form>
 
@@ -161,6 +183,83 @@ HTML_PAGE = """<!DOCTYPE html>
     endBtn.addEventListener('click', () => {
       callStatus.textContent = 'Call Ended';
     });
+
+    // ---- Browser speech-to-text (Web Speech API) ----
+    // Native, in-browser recognition only. It makes no vendor network call, so
+    // it keeps the service's same-origin rule (all vendor traffic through the
+    // service) and needs no API key. The transcript is only ever placed into
+    // the editable textarea; typed fallback is untouched.
+    const micBtn = document.getElementById('mic-btn');
+    const micStatus = document.getElementById('mic-status');
+    const SpeechRecognitionImpl = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let recognizer = null;
+    let listening = false;
+
+    function setListening(on) {
+      listening = on;
+      micBtn.textContent = on ? '⏹ Stop' : '🎤 Speak';
+      micBtn.classList.toggle('listening', on);
+    }
+
+    function finalizeTranscript(transcript) {
+      // Put recognized words into the box where the user can review/edit.
+      const previous = input.value.trim();
+      input.value = previous ? previous + ' ' + transcript : transcript;
+      input.focus();
+    }
+
+    if (!SpeechRecognitionImpl) {
+      micBtn.disabled = true;
+      micBtn.textContent = '🎤 Speak (unsupported)';
+      micStatus.textContent = 'Speech-to-text is not supported in this browser. Type your message instead.';
+    } else {
+      micBtn.addEventListener('click', () => {
+        if (listening) {
+          recognizer.stop();
+          return;
+        }
+        recognizer = new SpeechRecognitionImpl();
+        recognizer.lang = 'en-US';
+        recognizer.interimResults = false;
+        recognizer.maxAlternatives = 1;
+        recognizer.onstart = () => { setListening(true); micStatus.textContent = 'Listening… speak now.'; };
+        recognizer.onerror = (event) => {
+          setListening(false);
+          if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+            micStatus.textContent = 'Microphone not allowed. Type your message instead.';
+          } else if (event.error === 'no-speech') {
+            micStatus.textContent = 'No speech heard. Type your message instead.';
+          } else {
+            micStatus.textContent = 'Speech-to-text error: ' + event.error + '. Type your message instead.';
+          }
+        };
+        recognizer.onend = () => {
+          setListening(false);
+          // Don't overwrite an on-screen error/denial notice; otherwise reset
+          // the helper line back to the neutral hint.
+          const msg = micStatus.textContent;
+          const toldUser = msg.indexOf('error') !== -1 ||
+            msg.indexOf('not allowed') !== -1 ||
+            msg.indexOf('No speech') !== -1;
+          if (!toldUser) {
+            micStatus.textContent = 'Mic transcript appears in the box; you can edit or retype it.';
+          }
+        };
+        recognizer.onresult = (event) => {
+          let transcript = '';
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            if (event.results[i].isFinal) {
+              transcript += event.results[i][0].transcript;
+            }
+          }
+          if (transcript.trim()) {
+            finalizeTranscript(transcript.trim());
+            micStatus.textContent = 'Heard: "' + transcript.trim() + '". Review it, then Send to Relay.';
+          }
+        };
+        recognizer.start();
+      });
+    }
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -234,6 +333,39 @@ HTML_PAGE = """<!DOCTYPE html>
 """
 
 
+def build_face_block(available):
+    """Return the HTML injected into the page's face slot.
+
+    Honest-face rule: we never present a static placeholder as a live Napster
+    face. If an operator has wired a real, validated Napster WebRTC face
+    session (FACE_AVAILABLE=True), the UI shows a live-face video element.
+    Otherwise the UI surfaces an explicit "not available" state instead of a
+    fake avatar. Returns a (str) HTML fragment.
+    """
+    if available:
+        return (
+            '<video id="avatar-video" class="avatar-video" '
+            'autoplay playsinline muted></video>\n'
+            '        <div style="font-size:0.85em;color:#555;">'
+            'Live Napster WebRTC face session.</div>'
+        )
+    return (
+        '<div class="face-unavailable">\n'
+        '          <div class="face-title">Napster live video face — '
+        'not available in this build.</div>\n'
+        '          <div>This build has no wired Napster WebRTC agent '
+        'session, so there is no real face to show here. No placeholder '
+        'is presented as a live face.</div>\n'
+        '        </div>'
+    )
+
+
+def render_index(html_page, face_available):
+    """Substitute the face slot and return the complete index page."""
+    page = html_page.replace("<!--FACE_BLOCK-->", build_face_block(face_available))
+    return page.replace("<!--FACE_BLOCK_END-->", "")
+
+
 def background_turn_worker(turn_id, input_text):
     # Leg 1: Napster Realtime voice-relay session (§6)
     napster = NapsterClient()
@@ -304,8 +436,15 @@ class RelayHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"status": "ok"})
             return
 
+        if path == "/face-status":
+            self.send_json(200, {
+                "available": FACE_AVAILABLE,
+                "label": "Napster live video face"
+            })
+            return
+
         if path == "/":
-            body = HTML_PAGE.encode("utf-8")
+            body = render_index(HTML_PAGE, FACE_AVAILABLE).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
