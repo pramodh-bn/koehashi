@@ -9,7 +9,7 @@ Because `stage-1/KEY_TEST.md` recorded a gating verdict of `fail` (trial key for
 - The sign-to-text direction is demonstrated using a pre-recorded ASL video clip captioned by SignCaption, whose caption text is voiced aloud by the Napster avatar.
 
 ## How it works
-- **Napster API**: Runs the Realtime Omniagent session (voice input/output). It relays the hearing person's spoken words to the Deaf person and voices the Deaf person's captioned words aloud to the hearing person. The Napster Omniagent supports a video face, but this build does not claim a live face: it surfaces an explicit "face not available" state until a validated WebRTC agent session is actually wired (set `KOEHASHI_FACE_AVAILABLE=1` only once one is).
+- **Napster API**: Runs the Realtime Omniagent session (voice input/output) and, on the Hearing side, a live audio/video face via the official Napster Web SDK over WebRTC. It relays the hearing person's spoken words to the Deaf person and voices the Deaf person's captioned words aloud to the hearing person. The browser gets a short-lived connection token from the same-origin `POST /face-session` (the server calls `POST /public/agents/{agentId}/connections` with `channelType "webrtc"`); the secret API key never leaves the server. The face is shown only once a real WebRTC session is genuinely established (HTTPS/localhost required for mic access) — never a placeholder.
 - **Signapse SignStream**: Generates American Sign Language (ASL) video from the relayed message text via digital signer JAY.
 - **Sign-Speak SignCaption**: Captions pre-recorded ASL video clips for playback and voicing (fallback branch).
 

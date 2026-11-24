@@ -15,16 +15,16 @@ from vendors import NapsterClient, SignapseClient, ProviderError, SYSTEM_PROMPT
 
 PORT = int(os.environ.get("PORT", "8080"))
 
-# Honest Napster face capability flag.
-#
-# A real, live Napster Omniagent video face is a browser WebRTC media session
-# driven by the vendor's Web/WebRTC SDK against an authenticated agent with a
-# valid media token. This build has no such vendor SDK wired and no verified
-# session contract, so we never present a static placeholder as a live face.
-# When KOEHASHI_FACE_AVAILABLE=1 is set by an operator who has actually wired
-# a validated face session, the UI shows the live-face path; otherwise the UI
-# surfaces an explicit, honest "face not available" state instead of a fake.
-FACE_AVAILABLE = os.environ.get("KOEHASHI_FACE_AVAILABLE") == "1"
+# Live Napster face: the browser renders the agent's audio/video avatar
+# through Napster's official Web SDK (napsterCompanionApiSDK). The service
+# (1) serves the SDK bundle same-origin so the page makes no cross-origin
+# script request, (2) exposes POST /face-session, which calls the Napster
+# WebRTC endpoint (POST /public/agents/{agentId}/connections, channelType
+# "webrtc") and returns ONLY the short-lived connection token to the browser
+# (the API key never leaves the server), and (3) keeps the avatar's status
+# honest: "not connected" until the SDK has genuinely fetched a token and
+# connected a live session, else a clear "unavailable" reason. No static
+# placeholder is ever presented as a live face.
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -75,9 +75,10 @@ HTML_PAGE = """<!DOCTYPE html>
     .side-title { font-size: 1.2em; font-weight: 600; margin-bottom: 12px; color: #004085; display: flex; align-items: center; justify-content: space-between; }
     .avatar-box { margin-bottom: 16px; }
     .avatar-label { font-size: 0.85em; color: #555; margin-bottom: 4px; font-weight: 500; }
-    .avatar-video { width: 100%; height: 180px; background: #111; border-radius: 6px; object-fit: cover; }
-    .face-unavailable { border: 1px solid #d6b3b3; background: #fdf3f3; border-radius: 6px; padding: 12px; font-size: 0.9em; color: #8a1f1f; }
+    .napster-avatar-slot { width: 100%; min-height: 180px; background: #111; border-radius: 6px; overflow: hidden; }
+    .face-unavailable { border: 1px solid #d6b3b3; background: #fdf3f3; border-radius: 6px; padding: 12px; font-size: 0.9em; color: #8a1f1f; margin-top: 6px; }
     .face-unavailable .face-title { font-weight: 600; }
+    .face-unavailable.when-ready { border-color: #b7d6c9; background: #f0faf5; color: #14643f; }
     .speak-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; }
     .mic-btn { background: #0a7c54; }
     .mic-btn:hover { background: #096a48; }
@@ -121,8 +122,12 @@ HTML_PAGE = """<!DOCTYPE html>
         <span class="badge">Voice & Text</span>
       </div>
       <div class="avatar-box">
-        <div class="avatar-label">Napster Face</div>
-        <!--FACE_BLOCK--><!--FACE_BLOCK_END-->
+        <div class="avatar-label">Napster Live Face</div>
+        <div id="napster-avatar" class="napster-avatar-slot"></div>
+        <div id="face-status" class="face-unavailable">
+          <div class="face-title" id="face-status-title">Napster live face — connecting…</div>
+          <div id="face-status-detail">Requesting a validated WebRTC agent session before showing a live avatar. It appears only once the session is genuinely ready.</div>
+        </div>
       </div>
 
       <form id="turn-form" action="/turns" method="post">
@@ -165,6 +170,7 @@ HTML_PAGE = """<!DOCTYPE html>
     </div>
   </div>
 
+  <script src="/lib/napster-sdk.js"></script>
   <script>
     const form = document.getElementById('turn-form');
     const input = document.getElementById('message-input');
@@ -327,43 +333,89 @@ HTML_PAGE = """<!DOCTYPE html>
       `;
       transcriptFeed.appendChild(item);
     }
+
+    // ---- Napster live face via the official Web SDK (WebRTC) ----
+    // The API key lives only on the server. The browser asks the same-origin
+    // /face-session endpoint for a short-lived connection token, and hands it
+    // to napsterCompanionApiSDK, which manages all WebRTC signaling and
+    // renders the agent's audio/video avatar into #napster-avatar. The face
+    // status stays honest: it reports "available" only once the SDK has
+    // genuinely fetched a session and reported the avatar live; otherwise it
+    // states the reason it is not available. No static placeholder is used.
+    const faceStatus = document.getElementById('face-status');
+    const faceStatusTitle = document.getElementById('face-status-title');
+    const faceStatusDetail = document.getElementById('face-status-detail');
+    const napsterAvatarSlot = document.getElementById('napster-avatar');
+
+    function setFace(live, title, detail) {
+      faceStatusTitle.textContent = title;
+      faceStatusDetail.textContent = detail;
+      faceStatus.classList.toggle('when-ready', !!live);
+    }
+
+    async function getFaceToken() {
+      const res = await fetch('/face-session', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data || !data.token) {
+        const reason = (data && data.error && data.error.message) || ('HTTP ' + res.status);
+        throw new Error('No Napster face session: ' + reason);
+      }
+      return data.token;
+    }
+
+    function initNapsterFace() {
+      const SDK = window.napsterCompanionApiSDK;
+      if (!SDK || typeof SDK.init !== 'function') {
+        setFace(false, 'Napster live face — SDK not loaded',
+          'The Napster Web SDK did not load in this browser. No live face is shown.');
+        return;
+      }
+      // The Web SDK requires an HTTPS (or localhost) page to access the mic,
+      // and a validated Napster agent behind /face-session. Until the SDK
+      // reports an established session, the status stays "connecting…", and
+      // it flips to a clear "not available" reason if the session cannot be
+      // established. This is the honest state until readiness is genuine.
+      setFace(false, 'Napster live face — connecting…',
+        'Requesting a validated WebRTC agent session before showing a live avatar. ' +
+        'It appears only once the session is genuinely ready.');
+      const cfg = {
+        layout: { type: 'inline', mountContainer: napsterAvatarSlot },
+        style: { view: 'rectangle', accentColor: '#004085', className: 'napster-avatar-inner' },
+        button: { display: 'start' },
+        onReady: () => {},
+        onAvatarReady: () => {
+          setFace(true, 'Napster live face — connected',
+            'The live Napster agent session is established and rendering.' +
+            (window.isSecureContext ? '' : ' (Note: a secure/localhost origin is required for audio.)'));
+        },
+        onSessionStatusChange: (change) => {
+          setFace(false, 'Napster live face — connecting…',
+            'Live session status: ' + String((change && change.status) || change));
+        },
+        onError: (err) => {
+          setFace(false, 'Napster live face — not available',
+            'No validated session could be established: ' +
+            String((err && err.message) || err || 'unknown error'));
+        },
+      };
+      SDK.init(getFaceToken, cfg).then((instance) => {
+        window.__napsterFaceInstance = instance;
+      }).catch((err) => {
+        setFace(false, 'Napster live face — not available',
+          'Could not start the Napster face session: ' +
+          String((err && err.message) || err || 'unknown error'));
+      });
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initNapsterFace);
+    } else {
+      initNapsterFace();
+    }
   </script>
 </body>
 </html>
 """
-
-
-def build_face_block(available):
-    """Return the HTML injected into the page's face slot.
-
-    Honest-face rule: we never present a static placeholder as a live Napster
-    face. If an operator has wired a real, validated Napster WebRTC face
-    session (FACE_AVAILABLE=True), the UI shows a live-face video element.
-    Otherwise the UI surfaces an explicit "not available" state instead of a
-    fake avatar. Returns a (str) HTML fragment.
-    """
-    if available:
-        return (
-            '<video id="avatar-video" class="avatar-video" '
-            'autoplay playsinline muted></video>\n'
-            '        <div style="font-size:0.85em;color:#555;">'
-            'Live Napster WebRTC face session.</div>'
-        )
-    return (
-        '<div class="face-unavailable">\n'
-        '          <div class="face-title">Napster live video face — '
-        'not available in this build.</div>\n'
-        '          <div>This build has no wired Napster WebRTC agent '
-        'session, so there is no real face to show here. No placeholder '
-        'is presented as a live face.</div>\n'
-        '        </div>'
-    )
-
-
-def render_index(html_page, face_available):
-    """Substitute the face slot and return the complete index page."""
-    page = html_page.replace("<!--FACE_BLOCK-->", build_face_block(face_available))
-    return page.replace("<!--FACE_BLOCK_END-->", "")
 
 
 def background_turn_worker(turn_id, input_text):
@@ -436,15 +488,26 @@ class RelayHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"status": "ok"})
             return
 
-        if path == "/face-status":
-            self.send_json(200, {
-                "available": FACE_AVAILABLE,
-                "label": "Napster live video face"
-            })
+        if path == "/lib/napster-sdk.js":
+            # Serve the official Napster Web SDK same-origin so the page makes
+            # no cross-origin script request (keeps the service's same-origin
+            # network rule intact). The bundle is a vendored copy of
+            # @touchcastllc/napster-companion-api@2/lib/index.standalone.js.
+            sdk_path = os.path.join(BASE_DIR, "lib", "napster-sdk.js")
+            if not os.path.isfile(sdk_path):
+                self.send_error_json(404, "not_found", "SDK asset not found")
+                return
+            file_size = os.path.getsize(sdk_path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(file_size))
+            self.end_headers()
+            with open(sdk_path, "rb") as sf:
+                self.wfile.write(sf.read())
             return
 
         if path == "/":
-            body = render_index(HTML_PAGE, FACE_AVAILABLE).encode("utf-8")
+            body = HTML_PAGE.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -452,7 +515,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
 
-        if path in ("/avatar.mp4", "/fallback_clip.mp4", "/demo_video.mp4"):
+        if path in ("/fallback_clip.mp4", "/demo_video.mp4"):
             filename = os.path.basename(path)
             clip_path = os.path.join(BASE_DIR, filename)
             if not os.path.isfile(clip_path):
@@ -568,6 +631,30 @@ class RelayHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
+
+        if path == "/face-session":
+            # Browser asks for a short-lived Napster WebRTC connection token.
+            # The service calls the Napster API (server-side only, carrying the
+            # API key here) and returns ONLY token + connection id to the
+            # browser — the API key never leaves the server. On any failure we
+            # return a structured, honest error so the UI keeps showing the
+            # "not available" face state rather than a fake avatar.
+            try:
+                token, connection_id = NapsterClient().create_webrtc_session()
+            except ProviderError as exc:
+                self.send_error_json(
+                    502 if exc.retryable else 503,
+                    "face_session_failed",
+                    exc.message)
+                return
+            except Exception as exc:
+                self.send_error_json(502, "face_session_failed", str(exc))
+                return
+            self.send_json(200, {
+                "token": token,
+                "connection_id": connection_id,
+            })
+            return
 
         if path != "/turns":
             self.send_error_json(404, "not_found", "Path not found")
