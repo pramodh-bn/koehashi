@@ -233,7 +233,7 @@ CONTAINER2_NAME = "koehashi-harness-s1b"
 DEFAULT_IMAGE_TAG = "koehashi-harness-stage1"
 
 TOOL_DIR = Path(__file__).resolve().parent
-TOOL_FILES = {"stage1.py", "test_stage1.py", "stage3.py", "test_stage3.py", "README.md"}
+TOOL_FILES = {"stage1.py", "test_stage1.py", "stage3.py", "test_stage3.py", "stage4.py", "test_stage4.py", "README.md"}
 ENV_TEMPLATE_FILES = {".env.example", ".env.template", ".env.sample"}
 FROZEN_DOC_PREFIXES = ("koehashi-spec/", "agents/")
 
