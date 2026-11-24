@@ -32,6 +32,23 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _redact(text):
+    """Scrub credential-shaped material from a string for safe logging.
+
+    Masks sk-/sk_ key prefixes, Bearer tokens, and any X-Api-Key value so the
+    service can surface vendor error detail without writing credentials to logs.
+    """
+    import re as _re
+    out = text
+    # sk-<6+ chars>
+    out = _re.sub(r"(sk-|sk_)[A-Za-z0-9_\-]{6,}", lambda m: m.group(1) + "[REDACTED]", out)
+    # Bearer <token>
+    out = _re.sub(r"(?i)(Bearer\s+)\S+", r"\1[REDACTED]", out)
+    # X-Api-Key: <value>
+    out = _re.sub(r"(?i)(X-Api-Key\s*[:=]\s*)[^\r\n,}\"]+", r"\1[REDACTED]", out)
+    return out
+
+
 def execute_with_retry(func, vendor_name):
     """Executes func() with exactly one retry on failure per §5."""
     try:
@@ -49,17 +66,30 @@ def execute_with_retry(func, vendor_name):
 
 
 class NapsterClient:
-    def __init__(self, base_url=None, api_key=None):
+    def __init__(self, base_url=None, api_key=None, agent_id=None):
         self.base_url = (base_url or os.environ.get("NAPSTER_BASE_URL") or "https://napster-api.napster.com").rstrip("/")
         self.api_key = api_key or os.environ.get("NAPSTER_API_KEY")
+        self.agent_id = agent_id or os.environ.get("NAPSTER_AGENT_ID")
 
     def relay_turn(self, turn_id, input_text):
         if not self.api_key:
             raise ProviderError("Napster", "Missing API key in environment", retryable=False, status_code=502)
+        if not self.agent_id:
+            raise ProviderError(
+                "Napster",
+                "Missing Napster agent identifier (NAPSTER_AGENT_ID) in environment; "
+                "the Realtime Omniagent session API requires an agent id",
+                retryable=False, status_code=502
+            )
 
         def _call():
             start_time = time.monotonic()
-            conn_url = f"{self.base_url}/public/connections"
+            # Authoritative Napster Realtime Omniagent contract: a session (connection)
+            # is created against an existing agent at /public/agents/{agent_id}/connections,
+            # authenticated by X-Api-Key and a browser-acceptable User-Agent. POSTing to
+            # the bare /public/connections endpoint (without an agent reference) is
+            # rejected by the API (400) and then gateway-rate-limited (429).
+            conn_url = f"{self.base_url}/public/agents/{self.agent_id}/connections"
             payload = {
                 "channelType": "websocket",
                 "externalClientId": turn_id[:32],
@@ -83,7 +113,26 @@ class NapsterClient:
                     resp_data = json.loads(resp.read().decode("utf-8"))
                     conn_id = resp_data.get("id")
             except urllib.error.HTTPError as err:
-                raise ProviderError("Napster", f"Session creation returned HTTP {err.code}")
+                # Surface a safe diagnostic: the vendor's status code plus its body,
+                # with credential-looking material scrubbed (never the API key).
+                detail = ""
+                try:
+                    raw = err.read().decode("utf-8", "replace")
+                    if raw:
+                        detail = _redact(raw)[:400]
+                except Exception:
+                    detail = ""
+                if detail:
+                    detail = " :: " + detail
+                status_code = err.code
+                # A 400/401/422 is a contract error worth surfacing, not retrying.
+                retryable = err.code not in (400, 401, 403, 404, 422)
+                raise ProviderError(
+                    "Napster",
+                    f"Session creation returned HTTP {err.code} for agent "
+                    f"'{self.agent_id[:8]}...'{detail}",
+                    retryable=retryable, status_code=status_code
+                )
             except Exception as err:
                 raise ProviderError("Napster", f"Session connection failed: {err}")
 
@@ -94,7 +143,7 @@ class NapsterClient:
 
             if conn_id:
                 try:
-                    del_url = f"{self.base_url}/public/connections/{conn_id}"
+                    del_url = f"{self.base_url}/public/agents/{self.agent_id}/connections/{conn_id}"
                     del_req = urllib.request.Request(
                         del_url,
                         headers={"X-Api-Key": self.api_key, "User-Agent": "koehashi/1.0"},
