@@ -16,7 +16,7 @@ Because `stage-1/KEY_TEST.md` recorded a gating verdict of `fail` (trial key for
 ## How to run
 ```bash
 docker build -t koehashi-stage4 .
-docker run -d -p 8080:8080 -e PORT=8080 -e NAPSTER_API_KEY=$NAPSTER_API_KEY -e SIGNAPSE_API_KEY=$SIGNAPSE_API_KEY --name koehashi-app koehashi-stage4
+docker run -d -p 8080:8080 -e PORT=8080 -e NAPSTER_API_KEY=$NAPSTER_API_KEY -e NAPSTER_AGENT_ID=$NAPSTER_AGENT_ID -e SIGNAPSE_API_KEY=$SIGNAPSE_API_KEY --name koehashi-app koehashi-stage4
 ```
 Access the relay-call screen at `http://localhost:8080/`.
 
