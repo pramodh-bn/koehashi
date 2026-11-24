@@ -5,6 +5,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 SYSTEM_PROMPT = (
     "You are Koehashi, a relay interpreter in a call between a hearing person "
@@ -159,6 +160,81 @@ class NapsterClient:
             return relay_text, napster_minutes
 
         return execute_with_retry(_call, "Napster")
+
+    def create_webrtc_session(self, agent_id=None):
+        """Create a browser-facing WebRTC session against a Realtime agent.
+
+        Official Napster WebRTC flow: POST /public/agents/{agentId}/connections
+        with channelType "webrtc". The vendor returns a short-lived, single-use
+        connection token (plus a connection id) that the browser-side
+        napsterCompanionApiSDK consumes to render the live audio/video avatar.
+
+        Only the short-lived token and connection id are returned to the caller
+        (the server keeps the API key). Raises ProviderError on any failure so
+        the service can surface an honest "face not available" state instead of
+        a claim of a live face that was never established.
+        """
+        agent_id = agent_id or os.environ.get("NAPSTER_AGENT_ID")
+        if not self.api_key:
+            raise ProviderError(
+                "Napster", "Missing API key in environment for WebRTC face session",
+                retryable=False, status_code=502)
+        if not agent_id:
+            raise ProviderError(
+                "Napster",
+                "Missing Napster agent identifier (NAPSTER_AGENT_ID) for the "
+                "WebRTC face session; the Realtime agent API requires an agent id",
+                retryable=False, status_code=502)
+
+        def _call():
+            conn_url = f"{self.base_url}/public/agents/{agent_id}/connections"
+            payload = {
+                "channelType": "webrtc",
+                "externalClientId": f"face_{uuid.uuid4().hex[:16]}",
+            }
+            req = urllib.request.Request(
+                conn_url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Api-Key": self.api_key,
+                    "User-Agent": "koehashi/1.0",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                detail = ""
+                try:
+                    raw = err.read().decode("utf-8", "replace")
+                    if raw:
+                        detail = _redact(raw)[:400]
+                except Exception:
+                    detail = ""
+                if detail:
+                    detail = " :: " + detail
+                retryable = err.code not in (400, 401, 403, 404, 422)
+                raise ProviderError(
+                    "Napster",
+                    f"WebRTC session creation returned HTTP {err.code} for agent "
+                    f"'{agent_id[:8]}...'{detail}",
+                    retryable=retryable, status_code=err.code)
+            except Exception as err:
+                raise ProviderError("Napster", f"WebRTC session connection failed: {err}")
+
+            token = data.get("token")
+            conn = data.get("connection") or {}
+            connection_id = conn.get("id") or data.get("id")
+            if not token:
+                raise ProviderError(
+                    "Napster",
+                    "WebRTC session response had no connection token",
+                    retryable=False, status_code=502)
+            return token, connection_id
+
+        return execute_with_retry(_call, "Napster WebRTC face")
 
 
 class SignapseClient:
