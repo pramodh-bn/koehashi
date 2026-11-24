@@ -35,7 +35,6 @@ HERE = Path(__file__).resolve().parent
 STAGE4 = HERE.parent / "stage-4"
 SERVER_PY = STAGE4 / "server.py"
 VENDORS_PY = STAGE4 / "vendors.py"
-SDK_JS = STAGE4 / "lib" / "napster-sdk.js"
 
 
 def _load(path, name):
@@ -70,13 +69,28 @@ class PageContractTests(unittest.TestCase):
     def setUp(self):
         self.html = server.HTML_PAGE
 
-    def test_sdk_loaded_same_origin(self):
-        # The page must load the SDK from the same origin, not from a CDN, so
-        # the deterministic harness's same-origin network rule holds.
-        self.assertIn('src="/lib/napster-sdk.js"', self.html)
+    def test_sdk_not_cross_origin(self):
+        # The page must NOT load an SDK from a cross-origin CDN (the harness's
+        # same-origin network rule), and must not contain http(s) vendor URLs.
         self.assertNotIn("cdn.jsdelivr.net", self.html)
         self.assertNotIn("unpkg.com", self.html)
         self.assertNotIn("https://", self.html)
+        self.assertNotIn("http://", self.html)
+
+    def test_no_sdk_bundle_is_shipped(self):
+        # Per the honest blocker policy, no unverified third-party SDK bundle is
+        # vendored or loaded by the page. The client wires the handoff and keeps
+        # an honest "not available" state until a verified SDK is supplied.
+        self.assertNotIn('napster-sdk.js', self.html)
+        self.assertIn("not available", self.html.lower())
+
+    def test_face_handoff_wired_and_honest(self):
+        # The server-side face handoff (same-origin POST /face-session) is wired,
+        # and the client keeps an honest "not available" blocker when no verified
+        # SDK is present - never a fake live-face claim.
+        self.assertIn("document.getElementById('face-status')", self.html)
+        self.assertIn("fetch('/face-session'", self.html)
+        self.assertIn("not available", self.html.lower())
 
     def test_avatar_mount_container_present(self):
         # The SDK mounts the live avatar into this container.
@@ -122,12 +136,6 @@ class PageContractTests(unittest.TestCase):
         # not carry a literal secret-name mention that would trip the scan.
         for name in KEY_NAMES():
             self.assertNotIn(name, self.html)
-
-    def test_sdk_bundle_vendored_locally(self):
-        # The standalone SDK file exists in stage-4/lib and exposes the global.
-        self.assertTrue(SDK_JS.is_file(), "expected stage-4/lib/napster-sdk.js")
-        js = SDK_JS.read_bytes()[:4000].decode("utf-8", "replace")
-        self.assertIn("napsterCompanionApiSDK", js)
 
 
 class WebrtcSessionTests(unittest.TestCase):
@@ -197,11 +205,12 @@ class WebrtcSessionTests(unittest.TestCase):
 class RouteContractTests(unittest.TestCase):
     def test_face_session_handler_registered(self):
         # The service routes POST /face-session (and only token+connection_id
-        # are returned), and serves /lib/napster-sdk.js same-origin.
+        # are returned to the browser); no SDK bundle is served or vendored.
         source = SERVER_PY.read_text(encoding="utf-8")
         self.assertIn('path == "/face-session"', source)
         self.assertIn("create_webrtc_session()", source)
-        self.assertIn('path == "/lib/napster-sdk.js"', source)
+        self.assertNotIn('path == "/lib/napster-sdk.js"', source)
+        self.assertNotIn("napster-sdk.js", source)
 
 
 if __name__ == "__main__":
