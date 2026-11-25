@@ -10,3 +10,8 @@ stage-3/turns.log
 stage-4/data/
 stage-4/turns.log
 *.log
+
+# Local prerecorded ASL samples; never commit or publish these media files.
+samples/
+stage-5/data/
+stage-5/turns.log
