@@ -31,3 +31,10 @@ The sample clips are **local-only and never committed or published** (`samples/`
 docker run -d -p 8080:8080 -e PORT=8080 -e NAPSTER_API_KEY -e NAPSTER_AGENT_ID -e SIGNAPSE_API_KEY -v "D:/Workspace/koehashi/samples:/app/samples:ro" --name koehashi-stage5 koehashi-stage5
 ```
 (or set `KOEHASHI_SAMPLES_DIR` when running `python server.py`). Then open `http://localhost:8080/stage-5`.
+
+## Napster session capacity (single-flight queue + cooldown)
+Napster rate-limits session creation, so this service never starts more than one relay/signing workflow at a time. `POST /turns` always answers `202`; turns run one at a time in submission order, and consecutive Napster sessions (relay turns and the live face's `/face-session`) are spaced by a cooldown. While a turn waits, its JSON carries an honest `queue` object (`status` = `queued` | `waiting_cooldown` | `active` | `done`, `position`, `retry_after_seconds`, `message` "waiting for relay capacity ...") and the Stage 5 screen shows it. The turn `state` keeps the Stage 1 vocabulary (`relaying`/`signing`/`ready`/`failed`).
+
+- `KOEHASHI_NAPSTER_COOLDOWN_SECONDS` sets the spacing in seconds. Default: **25** against the live Napster API, **0** in deterministic mock mode (no artificial waiting).
+- This protects against our own bursts only. It does not bypass or hide upstream limits: if Napster still refuses a session, the turn fails with the vendor error as before (one retry, unchanged).
+- Stage 5 screen: **Run all steps (relay only, queued)** fires every step at once and shows each one queued, then relayed in order, word for word.

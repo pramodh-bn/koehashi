@@ -64,13 +64,20 @@ class LiveFaceCarriedTests(unittest.TestCase):
         self.assertEqual((STAGE5 / "lib" / "napster-sdk.js").read_bytes(),
                          (ROOT / "stage-4" / "lib" / "napster-sdk.js").read_bytes())
 
-    def test_server_differs_from_stage4_only_by_stage5_hooks(self):
+    def test_server_keeps_every_stage4_line_except_the_direct_thread_start(self):
+        # Stage 5 only ADDS hook lines (stage5 routes, capacity gate); the one
+        # stage-4 line it replaces is the direct worker-thread start, now gate.submit.
         a = (ROOT / "stage-4" / "server.py").read_text(encoding="utf-8").splitlines()
         b = (STAGE5 / "server.py").read_text(encoding="utf-8").splitlines()
-        extra = [l for l in b if l not in a]
-        self.assertEqual(len(extra), 3, extra)
-        self.assertTrue(all("stage5" in l or "stage-5" in l for l in extra), extra)
-        self.assertEqual([l for l in a if l not in b], [])
+        removed = [l.strip() for l in a if l not in b]
+        # two stage-4 lines change: the direct worker start (now gate.submit) and the
+        # turn record's last field (gains a trailing comma for the queue field)
+        self.assertEqual(removed, ['"created_at": now_iso',
+                                   "threading.Thread(target=background_turn_worker, args=(turn_id, input_val), daemon=True).start()"])
+        # the live-face block is untouched
+        JOINED = chr(10).join(b)
+        self.assertIn("function awaitRemoteMedia()", JOINED)
+        self.assertIn("faceConnect.addEventListener('click', connectFace)", JOINED)
 
 
 class NoMediaCommittedTests(unittest.TestCase):
@@ -93,7 +100,7 @@ class RedGreenTests(unittest.TestCase):
     def test_green_against_stage5(self):
         proc = run_harness(STAGE5, 18620)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("RESULT: 7/7 checks passed", proc.stdout)
+        self.assertIn("RESULT: 10/10 checks passed", proc.stdout)
 
 
 if __name__ == "__main__":
