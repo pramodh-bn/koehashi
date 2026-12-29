@@ -42,3 +42,6 @@ A separate second screen that plays labeled pre-recorded ASL sample clips, shows
 
 ## Stage 8: a conversation on two pages (`stage-8/`, separate program)
 **New for the IRIS 5 Hackathon.** The hearing person speaks on one page, and Sign-Speak's AI avatar (not a human interpreter) signs the text on the other. The Deaf person signs to the camera and corrects, approves or discards the text from IRIS 5. The hearing person sees and hears it only after approval. It is turn-based, and both pages run on one computer. **Current status: tested offline with a stand-in for Sign-Speak; no live conversation has been run.** The default mode is a labeled mock. Run `python stage-8/server.py` and open `http://localhost:8100/`; see `stage-8/RUN.md`. Verify with `python -m unittest harness.test_stage8`.
+
+## Stage 9: IRIS 5 on a video file (`stage-9/`, separate program)
+**New for the IRIS 5 Hackathon.** One command sends one short signing clip to IRIS 5 and prints exactly the text it returns, with an estimated cost and a record. **Current status: tested offline with a stand-in for Sign-Speak; no live clip has been sent.** The default mode is a labeled mock that does not read the clip. Run `python stage-9/translate_clip.py CLIP.mp4`; see `stage-9/RUN.md`, also for which clips may be sent. Verify with `python -m unittest harness.test_stage9`.
