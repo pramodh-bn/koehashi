@@ -181,6 +181,7 @@ def check_one_side_at_a_time(b):
         one.click("btn-start")
         shows(other, "status", words)
         expect(other.disabled("btn-start") and other.disabled("btn-cancel"), "the other side can act too")
+        one.until("!document.getElementById('btn-cancel').disabled", "Cancel is not available")
         one.click("btn-cancel")
         other.until(START_ENABLED, "the other side is still blocked after a cancel")
     expect(app.record()["turns"] == [], "a canceled recording was kept")
@@ -280,6 +281,32 @@ def check_camera_lost(b):
     speaker.until(START_ENABLED, "the other side is blocked")
     expect(deaf.visible("consent") and not stub.requests, "a broken recording was sent")
     return "the turn is dropped, nothing is sent, the other side can go on"
+
+
+def check_slow_recorder(b):
+    """People must not be told to begin before the recorder has begun."""
+    stub, app = b.live()
+    speaker, deaf = b.pages(app)
+    deaf.js("""(() => {
+      const real = MediaRecorder.prototype.start;
+      MediaRecorder.prototype.start = function (...a) { window.beginNow = () => real.apply(this, a); };
+    })()""")
+    deaf.click("btn-start")
+    shows(deaf, "status", "Getting ready")
+    time.sleep(0.6)
+    expect("Recording" not in deaf.text("status") and deaf.disabled("btn-stop"), "it says Recording too early")
+    deaf.js("beginNow()")
+    shows(deaf, "status", "Recording.")
+    time.sleep(0.6)
+    deaf.click("btn-stop")
+    deaf.until(IN_REVIEW, "no review")
+    deaf.click("btn-discard")
+    deaf.until(START_ENABLED, "not ready again")
+    deaf.click("btn-start")  # and this time it never begins
+    shows(deaf, "error", "could not start recording")
+    speaker.until(START_ENABLED, "the other side is blocked")
+    expect(len(stub.sent("POST", "/v1/files")) == 1, "an empty recording was sent")
+    return "waits for the recorder, and gives up after 5 s"
 
 
 def check_time_limit(b):

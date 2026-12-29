@@ -1,5 +1,6 @@
 // Recording in the browser. Nothing is recorded before start() or after stop().
 
+const START_MS = 5000;
 const VIDEO_TYPES = ['video/mp4;codecs=avc1.42E01E', 'video/webm;codecs=vp8', 'video/webm'];
 
 // 16 kHz mono WAV: a plain format with an exact length.
@@ -40,10 +41,24 @@ export function createCapture(kind, onLost) {
       capture.drop();
       if (old) old.getTracks().forEach((track) => track.stop());
     },
-    start() {
+    // Resolves when recording has really begun, which can take a moment. What a
+    // person signs before that would be lost.
+    async start() {
       const type = video ? VIDEO_TYPES.find((t) => MediaRecorder.isTypeSupported(t)) : undefined;
       recorder = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: video ? 2500000 : undefined });
-      recorder.start();
+      const current = recorder;
+      try {
+        await new Promise((resolve, reject) => {
+          current.addEventListener('start', resolve);
+          current.addEventListener('stop', reject);
+          current.addEventListener('error', reject);
+          setTimeout(reject, START_MS);
+          current.start();
+        });
+      } catch (err) {
+        capture.drop();
+        throw err;
+      }
     },
     // Resolves to the finished recording.
     async stop() {

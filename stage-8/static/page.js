@@ -24,6 +24,7 @@ export function createPage({ side, kind, device, live, mock, onState }) {
   });
   let mine = null; // the turn this page is recording
   let busy = false; // a click is being handled
+  let starting = false; // the recorder has not begun yet
   let stopAt = 0;
   let localError = '';
   let reachable = true;
@@ -70,14 +71,20 @@ export function createPage({ side, kind, device, live, mock, onState }) {
   });
 
   const start = () => act(async () => {
-    const { turn } = await send('/turns', { side });
+    starting = true;
+    render();
     try {
-      capture.start();
-    } catch {
-      await send(`/turns/${turn}/cancel`);
-      throw new Error('This browser could not start recording.');
+      const { turn } = await send('/turns', { side });
+      try {
+        await capture.start();
+      } catch {
+        await send(`/turns/${turn}/cancel`);
+        throw new Error('This browser could not start recording.');
+      }
+      mine = turn;
+    } finally {
+      starting = false;
     }
-    mine = turn;
     stopAt = Date.now() + page.config.max_recording_seconds * 1000;
   });
 
@@ -110,6 +117,7 @@ export function createPage({ side, kind, device, live, mock, onState }) {
 
   function statusText() {
     if (!reachable) return 'The app on this computer is not answering.';
+    if (starting) return 'Getting ready…';
     const { phase, acting, step } = page.state;
     const me = acting === side;
     if (phase === 'recording') {
