@@ -57,11 +57,12 @@ function gathered(pc) {
 }
 
 export class RealtimeCall {
-  // callbacks: onCamera(stream), onEvent(event), onClosed(CallError)
-  constructor({ callsUrl, callFetch, onCamera, onEvent, onClosed }) {
+  // callbacks: onCamera(stream), onRetry(attempt, attempts), onEvent(event), onClosed(CallError)
+  constructor({ callsUrl, callFetch, onCamera, onRetry, onEvent, onClosed }) {
     this.callsUrl = callsUrl;
     this.callFetch = callFetch || ((url, init) => window.fetch(url, init));
     this.onCamera = onCamera;
+    this.onRetry = onRetry;
     this.onEvent = onEvent;
     this.onClosed = onClosed;
     this.closed = false;
@@ -166,6 +167,7 @@ export class RealtimeCall {
           ? 'Sign-Speak is busy right now. Try again shortly.'
           : 'Sign-Speak did not accept the call.');
       }
+      this.onRetry(attempt + 1, MAX_ATTEMPTS);
       await delay(wait);
       if (this.closed) throw new CallError('closed', 'The session was closed.');
     }

@@ -650,9 +650,13 @@ def check_live_call_refused(b):
     for status in (401, 402, 403, 429, 500, 503):
         stub = CallStub(statuses=(status,))
         page = live_page(b, stub)
+        page.js("window.said = []; new MutationObserver(() => said.push(document.getElementById('status').textContent))"
+                ".observe(document.getElementById('status'), {childList: true})")
         page.click("btn-connect")
         page.until("/call_refused_%d/.test(document.getElementById('error').textContent)" % status, "no error for %d" % status)
         counts[status] = len(stub.calls("POST"))
+        retries = [s for s in page.js("said") if "Trying again" in s]
+        expect(len(retries) == counts[status] - 1, "retries shown for %d: %s" % (status, retries))
         expect(page.js("probe.tracks.every(t => t.readyState === 'ended')"), "camera on after %d" % status)
     expect(counts == {401: 1, 402: 1, 403: 1, 429: 3, 500: 3, 503: 3}, "attempts: %s" % counts)
     return "attempts per status %s; camera off after each" % counts

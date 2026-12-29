@@ -167,6 +167,9 @@ async function connect() {
     callsUrl: config.calls_url,
     callFetch: mock && mock.fetch,
     onCamera: (stream) => { $('self-view').srcObject = stream; },
+    onRetry: (attempt, attempts) => {
+      if (call === opening) setText('status', `Sign-Speak is busy. Trying again (${attempt} of ${attempts})…`);
+    },
     onEvent: (event) => {
       if (call !== opening) return;
       if (event.type === 'slr.transcript.done' && stopSentAt) {
