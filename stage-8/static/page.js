@@ -25,6 +25,7 @@ export function createPage({ side, kind, device, live, mock, onState }) {
   let mine = null; // the turn this page is recording
   let busy = false; // a click is being handled
   let starting = false; // the recorder has not begun yet
+  let claimed = null; // the turn it will record
   let stopAt = 0;
   let localError = '';
   let reachable = true;
@@ -74,16 +75,17 @@ export function createPage({ side, kind, device, live, mock, onState }) {
     starting = true;
     render();
     try {
-      const { turn } = await send('/turns', { side });
+      claimed = (await send('/turns', { side })).turn;
       try {
         await capture.start();
       } catch {
-        await send(`/turns/${turn}/cancel`);
+        await send(`/turns/${claimed}/cancel`);
         throw new Error('This browser could not start recording.');
       }
-      mine = turn;
+      mine = claimed;
     } finally {
       starting = false;
+      claimed = null;
     }
     stopAt = Date.now() + page.config.max_recording_seconds * 1000;
   });
@@ -237,7 +239,8 @@ export function createPage({ side, kind, device, live, mock, onState }) {
     $('btn-stop').addEventListener('click', stop);
     $('btn-cancel').addEventListener('click', cancel);
     window.addEventListener('pagehide', () => {
-      if (mine !== null) fetch(`/turns/${mine}/cancel`, { method: 'POST', keepalive: true });
+      const turn = mine === null ? claimed : mine;
+      if (turn !== null) fetch(`/turns/${turn}/cancel`, { method: 'POST', keepalive: true });
     });
     await poll();
     setInterval(() => {

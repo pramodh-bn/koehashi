@@ -396,11 +396,15 @@ def check_reload_and_close(b):
     speaker.js("location.reload()")
     shows(speaker, "play-state", "Press play to hear it.")
     expect(speaker.js("document.getElementById('voice').paused"), "the voice starts again by surprise")
-    other = b.page(app, "deaf")
-    other.click("btn-start")
-    shows(speaker, "status", "The Deaf person is signing.")
-    other.js("location.href = 'about:blank'")
-    shows(speaker, "status", "Nobody is acting.", timeout=8)
+    for recorder_begins in (True, False):
+        other = b.page(app, "deaf")
+        if not recorder_begins:
+            other.js("MediaRecorder.prototype.start = () => {}")
+        other.click("btn-start")
+        shows(speaker, "status", "The Deaf person is signing.")
+        shows(other, "status", "Recording." if recorder_begins else "Getting ready")
+        other.js("location.href = 'about:blank'")
+        shows(speaker, "status", "Nobody is acting.", timeout=4)
     return "a reload keeps the review and stays quiet; a closed page frees the turn"
 
 
@@ -464,7 +468,7 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--only", help="run checks whose name contains this")
-    parser.add_argument("--jobs", type=int, default=5)
+    parser.add_argument("--jobs", type=int, default=3)
     args = parser.parse_args()
     path = stage4.find_browser()
     if not path:
