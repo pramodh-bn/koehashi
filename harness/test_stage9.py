@@ -249,7 +249,7 @@ class ConversionTests(Case):
     def test_only_the_unchanged_picture_of_an_mp4_is_sent(self):
         path = self.full_mp4()
         before, changed = path.read_bytes(), path.stat().st_mtime_ns
-        private = (b"THE CAPTION", b"loci", b"CHAPTERNAME", b"SUBTITLEWORDS", b"TRACKTITLE", b"HANDLERNAME", b"tmcd", b"soun")
+        private = (b"THE CAPTION", b"loci", b"CHAPTERNAME", b"chpl", b"SUBTITLEWORDS", b"TRACKTITLE", b"HANDLERNAME", b"tmcd", b"soun")
         for words in private:
             self.assertIn(words, before)
         self.assertEqual(clip.inspect(before)[1], ["other data", "sound", "text", "video"])
