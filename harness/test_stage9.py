@@ -46,6 +46,10 @@ class Stub(test_stage7.Stub, translate_clip.ClipStandIn):
     """Trouble first, then the request check of the Stage 9 stand-in."""
 
 
+def no_ffmpeg():
+    return mock.patch.object(clip.shutil, "which", return_value=None)
+
+
 def box(name, *content):
     body = b"".join(content)
     return struct.pack(">I", len(body) + 8) + name + body
@@ -139,18 +143,18 @@ class FileCheckTests(Case):
     def test_changed_bytes_never_crash_the_check(self):
         dice = random.Random(9)
         good = mp4(tracks=(b"vide", b"soun"))
-        with mock.patch.object(clip.shutil, "which", return_value=None):
-            for _ in range(3000):
-                data = bytearray(good[:dice.randrange(12, len(good) + 1)])
-                for _ in range(dice.randrange(1, 5)):
-                    data[dice.randrange(len(data))] = dice.choice((0, 1, 8, 255, dice.randrange(256)))
-                with contextlib.suppress(clip.ClipProblem):
-                    clip.inspect(bytes(data))
+        for _ in range(3000):
+            data = bytearray(good[:dice.randrange(12, len(good) + 1)])
+            for _ in range(dice.randrange(1, 5)):
+                data[dice.randrange(len(data))] = dice.choice((0, 1, 8, 255, dice.randrange(256)))
+            with contextlib.suppress(clip.ClipProblem):
+                clip.inspect(bytes(data))
         with self.assertRaises(clip.ClipProblem):
             clip.inspect(box(b"ftyp", b"isom") + box(b"mdat") + box(b"moov", box(b"mvhd")))
 
     def test_length_limit(self):
-        self.assertEqual(self.command(self.file(mp4(60.0)))[0], 0)
+        with no_ffmpeg():
+            self.assertEqual(self.command(self.file(mp4(60.0)))[0], 0)
         for data in (mp4(60.1), mp4(7200.0), mp4(100.0, wide=True)):
             self.assert_refused(self.file(data), "longer than 60 seconds")
         self.assertEqual(clip.inspect(mp4(12.5, wide=True))[0], 12.5)
@@ -172,11 +176,17 @@ class FileCheckTests(Case):
         self.assertEqual((code, record["clip"]["converted"]), (0, False))
         self.assertIn("was not converted", stdout)
 
-    def test_other_tracks_in_the_file_are_reported(self):
-        for tracks, words in (((b"vide", b"soun"), "contains sound,"), ((b"vide", b"sbtl", b"soun"), "contains sound and text,"),
-                              ((b"vide", b"tmcd"), "contains other data,")):
-            self.assertIn(words, self.command(self.file(mp4(tracks=tracks)))[1])
-        self.assertNotIn("also contains", self.command(SAMPLE)[1])
+    def test_without_ffmpeg_an_mp4_is_sent_unchanged_with_a_warning(self):
+        for tracks, words in (((b"vide",), ""), ((b"vide", b"soun"), "contains sound."), ((b"vide", b"sbtl", b"soun"), "contains sound and text."),
+                              ((b"vide", b"tmcd"), "contains other data.")):
+            path, stub = self.file(mp4(tracks=tracks)), self.stub()
+            with no_ffmpeg():
+                code, stdout, _err, record = self.live(stub, path=path)
+            self.assertEqual((code, record["clip"]["picture_only"], record["clip"]["converted"]), (0, False, False))
+            self.assertEqual(stub.files["file_mock1"]["data"], path.read_bytes())
+            self.assertIn("WARNING: ffmpeg is not installed, so the file is used unchanged, with any title, location", stdout)
+            self.assertIn(words, stdout)
+            self.assertNotIn("Only the picture", stdout)
 
 
 class ConversionTests(Case):
@@ -188,7 +198,7 @@ class ConversionTests(Case):
         return path
 
     def test_without_ffmpeg_only_mp4_works(self):
-        with mock.patch.object(clip.shutil, "which", return_value=None):
+        with no_ffmpeg():
             self.assertEqual(self.command(SAMPLE)[0], 0)
             self.assert_refused(self.file(mp4(brand=b"qt  "), "a.mov"), "mov is not MP4.*ffmpeg is not installed")
             self.assert_refused(self.file(mp4(0)), "does not say how long.*ffmpeg is not installed")
@@ -214,6 +224,70 @@ class ConversionTests(Case):
         self.assertEqual((code, record), (1, None))
         self.assertIn("Stopped. Nothing was sent.", stderr)
 
+    def full_mp4(self):
+        """An MP4 with sound, subtitles, chapters, timecode, a title, a location and a rotated picture."""
+        folder = self.folder()
+        (folder / "s.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nSUBTITLEWORDS\n")
+        (folder / "m.txt").write_text(";FFMETADATA1\ntitle=THE CAPTION\nlocation=+12.3-045.6/\n[CHAPTER]\nTIMEBASE=1/1000\n"
+                                      "START=0\nEND=1000\ntitle=CHAPTERNAME\n")
+        run = [FFMPEG, "-nostdin", "-v", "error"]
+        subprocess.run(run + ["-f", "lavfi", "-i", "testsrc=s=64x48:r=10:d=2", "-f", "lavfi", "-i", "sine=d=2", "-i", "s.srt",
+                              "-i", "m.txt", "-map", "0", "-map", "1", "-map", "2", "-map_metadata", "3", "-map_chapters", "3",
+                              "-c:s", "mov_text", "-c:v", "libx264", "a.mp4"], check=True, timeout=60, cwd=str(folder))
+        subprocess.run(run + ["-display_rotation", "90", "-i", "a.mp4", "-map", "0:v:0", "-map", "0:a", "-map", "0:s", "-c", "copy",
+                              "-metadata:s:v", "title=TRACKTITLE", "-metadata:s:v", "handler_name=HANDLERNAME",
+                              "-timecode", "01:02:03:04", "b.mp4"], check=True, timeout=60, cwd=str(folder))
+        return folder / "b.mp4"
+
+    def picture(self, path, *how):
+        done = subprocess.run([FFMPEG, "-nostdin", "-v", "error", *how, "-i", str(path), "-map", "0:v:0", "-c", "copy", "-f", "md5", "-"],
+                              capture_output=True, check=True, timeout=60)
+        self.assertIn(b"MD5=", done.stdout)
+        return done.stdout
+
+    @unittest.skipUnless(FFMPEG and shutil.which("ffprobe"), "no ffmpeg")
+    def test_only_the_unchanged_picture_of_an_mp4_is_sent(self):
+        path = self.full_mp4()
+        before, changed = path.read_bytes(), path.stat().st_mtime_ns
+        private = (b"THE CAPTION", b"loci", b"CHAPTERNAME", b"SUBTITLEWORDS", b"TRACKTITLE", b"HANDLERNAME", b"tmcd", b"soun")
+        for words in private:
+            self.assertIn(words, before)
+        self.assertEqual(clip.inspect(before)[1], ["other data", "sound", "text", "video"])
+        stub = self.stub()
+        code, stdout, _err, record = self.live(stub, path=path)
+        info, sent = record["clip"], stub.files["file_mock1"]["data"]
+        self.assertEqual((code, info["converted"], info["picture_only"], info["sent_tracks"]), (0, False, True, ["video"]))
+        self.assertIn("was not converted.\nOnly the picture is used.", stdout)
+        self.assertNotIn("WARNING", stdout)
+        for words in private:
+            self.assertNotIn(words, stub.sent(*UPLOAD)[0][3])
+        copy = self.file(sent, "sent.mp4")
+        self.assertEqual(self.picture(copy), self.picture(path))
+        turned = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream_side_data=rotation", "-of", "csv", str(copy)],
+                                capture_output=True, text=True, check=True, timeout=60).stdout
+        self.assertIn("90", turned)
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), (before, changed))
+        self.assertEqual([p.name for p in path.parent.iterdir()], ["a.mp4", "b.mp4", "m.txt", "s.srt"])
+        self.assertEqual(info["sha256"], hashlib.sha256(before).hexdigest())
+
+    @unittest.skipUnless(FFMPEG, "no ffmpeg")
+    def test_a_picture_that_cannot_be_copied_is_converted(self):
+        real = subprocess.run
+
+        def no_copy(args, **options):
+            return mock.Mock(returncode=1) if "copy" in args else real(args, **options)
+        with mock.patch.object(clip.subprocess, "run", no_copy):
+            code, stdout, _err, record = self.command(SAMPLE)
+        self.assertEqual((code, record["clip"]["converted"], record["clip"]["sent_tracks"]), (0, True, ["video"]))
+        self.assertIn("because its picture could not be copied", stdout)
+
+    def test_a_copy_that_still_holds_other_tracks_is_not_sent(self):
+        def keeps_all(args, **_options):
+            Path(args[-1]).write_bytes(mp4(tracks=(b"vide", b"soun")))
+            return mock.Mock(returncode=0)
+        with mock.patch.object(clip.shutil, "which", return_value="ffmpeg"), mock.patch.object(clip.subprocess, "run", keeps_all):
+            self.assert_refused(SAMPLE, "could not be separated")
+
     @unittest.skipUnless(FFMPEG, "no ffmpeg")
     def test_other_types_are_converted_and_only_the_picture_is_sent(self):
         for name, options in (("a.mov", ()), ("a.mkv", ("-c:v", "libx264")), ("a.avi", ()), ("a.webm", ("-c:v", "libvpx", "-c:a", "libopus"))):
@@ -229,7 +303,8 @@ class ConversionTests(Case):
                 self.assertEqual(info["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
                 self.assertAlmostEqual(info["seconds"], 2, delta=0.3)
                 self.assertNotIn(b"THE CAPTION", sent)
-                self.assertIn("Converted to MP4 with ffmpeg, picture only, because %s is not MP4." % name[2:], stdout)
+                self.assertIn("Converted to MP4 with ffmpeg, because %s is not MP4." % name[2:], stdout)
+                self.assertIn("Only the picture is used.", stdout)
 
     @unittest.skipUnless(FFMPEG, "no ffmpeg")
     def test_long_clip_and_unknown_length(self):
@@ -237,8 +312,8 @@ class ConversionTests(Case):
         path = self.make("live.mp4", "-movflags", "frag_keyframe+empty_moov")
         self.assertIsNone(clip.inspect(path.read_bytes())[0])
         code, stdout, _err, record = self.command(path)
-        self.assertEqual((code, record["clip"]["converted"]), (0, True))
-        self.assertIn("because the file does not say how long it is", stdout)
+        self.assertEqual((code, record["clip"]["converted"]), (0, False))
+        self.assertAlmostEqual(record["clip"]["seconds"], 2, delta=0.3)
 
 
 class RequestTests(Case):
@@ -252,7 +327,7 @@ class RequestTests(Case):
         create = stub.sent(*CREATE)[0]
         self.assertEqual(json.loads(create[3]), {"model": "iris.5.glance", "input": {"file_id": "file_mock1"}})
         self.assertTrue(create[2]["Idempotency-Key"])
-        self.assertEqual(stub.files["file_mock1"]["data"], path.read_bytes())
+        self.assertEqual(hashlib.sha256(stub.files["file_mock1"]["data"]).hexdigest(), record["clip"]["sent_sha256"])
         upload = stub.sent(*UPLOAD)[0][3]
         self.assertLess(upload.index(b'name="purpose"'), upload.index(b'name="file"'))
         for request in stub.requests:
@@ -282,11 +357,11 @@ class RequestTests(Case):
         hop = record["hops"][0]
         self.assertEqual((code, record["schema"], record["version"], record["mode"], record["mock"], record["status"]),
                          (0, "koehashi-clip-record", 1, "live", False, "completed"))
-        data = SAMPLE.read_bytes()
+        data, sent = SAMPLE.read_bytes(), stub.files["file_mock1"]["data"]
         self.assertEqual(record["clip"], {
             "name": SAMPLE.name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "type": "mp4", "seconds": 3.0,
-            "converted": False, "converted_because": None, "sent_bytes": len(data),
-            "sent_sha256": hashlib.sha256(data).hexdigest(), "sent_tracks": ["video"]})
+            "converted": False, "converted_because": None, "picture_only": bool(FFMPEG), "sent_bytes": len(sent),
+            "sent_sha256": hashlib.sha256(sent).hexdigest(), "sent_tracks": ["video"]})
         self.assertEqual((hop["relative_score"], hop["billed_seconds"], hop["billed_seconds_source"]),
                          (0.8493, 2.4, "usage reported by Sign-Speak"))
         self.assertEqual((hop["estimated_cost_usd"], record["estimated_cost_usd"], record["cost_is_complete"]), (0.005, 0.005, True))
@@ -302,8 +377,8 @@ class RequestTests(Case):
 
     def test_clip_that_sign_speak_measures_as_too_long(self):
         stub = self.stub()
-        stub._lengths[SAMPLE.read_bytes()] = 600.0
-        result = self.live(stub)
+        with mock.patch.object(mock_signspeak, "CLIP_SECONDS", 600.0):
+            result = self.live(stub)
         self.assert_failed(result, "checking the uploaded clip", "clip_too_long")
         self.assertEqual(stub.sent(*CREATE), [])
         self.assert_nothing_left(stub, result[3])

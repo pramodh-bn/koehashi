@@ -6,7 +6,7 @@ New for the IRIS 5 Hackathon. One command sends one short signing clip to IRIS 5
 
 ## Run it
 
-You need Python 3. Clips that are not MP4 also need [ffmpeg](https://ffmpeg.org).
+You need Python 3 and should have [ffmpeg](https://ffmpeg.org). Without ffmpeg, only MP4 clips work, and everything stored in them is sent.
 
 ```
 python stage-9/translate_clip.py CLIP.mp4
@@ -51,8 +51,10 @@ SIGN_SPEAK_API_KEY=
 
 - At most 60 seconds and 100 MB. If Sign-Speak then measures a longer clip, the command stops before the paid step.
 - The type is recognized from the content, not from the file name. Empty, cut-off and non-video files are refused. Damage inside the picture data is not noticed here; Sign-Speak may then refuse the clip or read it wrongly.
-- MP4 files are sent unchanged. That includes any sound, subtitles, title or location stored in the file. The command names other tracks it finds, such as sound, but does not look for titles or locations.
-- MOV, 3GP, WebM, MKV and AVI files, and MP4 files that do not say how long they are, are converted to MP4 with ffmpeg, picture only. The command and the record say whether that was done. Without ffmpeg, or if the conversion fails, the clip is refused.
+- Only the picture is sent. Sound, subtitles, chapters, titles, locations and other stored information are left out. The picture of an MP4 file is copied unchanged; if that fails, it is converted. Your file is only read, never changed.
+- MOV, 3GP, WebM, MKV and AVI files are converted to MP4. The command and the record say whether that was done. If it fails, the clip is refused.
+- **Without ffmpeg**, an MP4 file is sent unchanged, with its sound and any title or location stored in it. The command shows a warning. Other types, and MP4 files that do not say how long they are, are refused.
+- Closed captions stored inside the picture data itself are not removed.
 
 Sign-Speak's documentation does not list the video formats it accepts. If it refuses a clip, the command shows its error code.
 

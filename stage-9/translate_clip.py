@@ -173,11 +173,16 @@ def main(argv=None, environ=os.environ, user_env_reader=signspeak.read_windows_u
     print(("LIVE: sending the clip to Sign-Speak, uses credit (about $%.3f)." if args.live
            else "MOCK: offline stand-in, the clip is not read and not sent. Live, it would cost about $%.3f.")
           % (info["seconds"] / 60 * RATES["recognition"]))
-    print("Converted to MP4 with ffmpeg, picture only, because %s." % info["converted_because"] if info["converted"]
-          else "The file is MP4 and was not converted.")
-    if info["sent_tracks"] != ["video"]:
-        print("Note: the file also contains %s, which is part of the upload."
-              % " and ".join(track for track in info["sent_tracks"] if track != "video"))
+    if info["converted"]:
+        print("Converted to MP4 with ffmpeg, because %s." % info["converted_because"])
+    else:
+        print("The file is MP4 and was not converted.")
+    if info["picture_only"]:
+        print("Only the picture is used. Sound, other tracks and stored information, such as a title or location, are left out.")
+    else:
+        others = [track for track in info["sent_tracks"] if track != "video"]
+        print("WARNING: ffmpeg is not installed, so the file is used unchanged, with any title, location or other "
+              "information stored in it.%s" % (" It also contains %s." % " and ".join(others) if others else ""))
     sys.stdout.flush()
 
     stand_in = None

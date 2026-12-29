@@ -1,7 +1,9 @@
 """Checks a video file on this computer before anything is sent.
 
-MP4 files are used as they are. Other known types are converted to MP4 with
-ffmpeg, if it is installed. Types are recognized by content, not by file name.
+With ffmpeg, only the picture is sent: copied unchanged from an MP4 file, or
+converted from another known type. Without ffmpeg, an MP4 file is sent as it is
+and other types are refused. The original file is only ever read. Types are
+recognized by content, not by file name.
 """
 
 import hashlib
@@ -38,21 +40,42 @@ def load(path):
     info = {"name": path.name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "type": kind(data)}
     if info["type"] is None:
         raise ClipProblem("This is not a video type that can be used. Use MP4, MOV, 3GP, WebM, MKV or AVI.")
-    reason = None if info["type"] == "mp4" else "%s is not MP4" % info["type"]
-    if not reason:
+    mp4, ffmpeg = info["type"] == "mp4", shutil.which("ffmpeg")
+    reason = None if mp4 else "%s is not MP4" % info["type"]
+    if mp4:
         seconds, tracks = inspect(data)
-        if seconds is None:
+        check_length(seconds)
+        if ffmpeg:
+            data = picture_only(ffmpeg, path, "mp4", ["-c:v", "copy"])
+            reason = None if data else "its picture could not be copied"
+        elif seconds is None:
             reason = "the file does not say how long it is"
     if reason:
-        data = convert(path, info["type"], reason)
+        if not ffmpeg:
+            raise ClipProblem("The clip must be converted to MP4 first (%s), and ffmpeg is not installed. "
+                              "Install ffmpeg, or save the clip as MP4." % reason)
+        # Even width and height, which this kind of video needs.
+        data = picture_only(ffmpeg, path, info["type"], [
+            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"])
+        if not data:
+            raise ClipProblem("ffmpeg could not convert the clip to MP4. The file may be damaged.")
+    if ffmpeg:
         seconds, tracks = inspect(data)
+        if tracks != ["video"]:
+            raise ClipProblem("The picture could not be separated from the rest of the file.")
+        check_length(seconds)
     if not seconds:
         raise ClipProblem("The length of the video could not be found.")
-    if seconds > MAX_SECONDS:
-        raise ClipProblem("The clip is longer than %d seconds, which is the limit." % MAX_SECONDS)
-    info.update(seconds=round(seconds, 3), converted=bool(reason), converted_because=reason, sent_bytes=len(data),
-                sent_sha256=hashlib.sha256(data).hexdigest(), sent_tracks=tracks)
+    if len(data) > MAX_BYTES:
+        raise ClipProblem("The prepared clip is larger than %d MB, which is the limit." % (MAX_BYTES >> 20))
+    info.update(seconds=round(seconds, 3), converted=bool(reason), converted_because=reason, picture_only=bool(ffmpeg),
+                sent_bytes=len(data), sent_sha256=hashlib.sha256(data).hexdigest(), sent_tracks=tracks)
     return info, data
+
+
+def check_length(seconds):
+    if seconds and seconds > MAX_SECONDS:
+        raise ClipProblem("The clip is longer than %d seconds, which is the limit." % MAX_SECONDS)
 
 
 def kind(data):
@@ -105,28 +128,18 @@ def inspect(data):
     return seconds, sorted({names.get(track, "other data") for track in tracks})
 
 
-def convert(path, type_, reason):
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        raise ClipProblem("The clip must be converted to MP4 first (%s), and ffmpeg is not installed. "
-                          "Install ffmpeg, or save the clip as MP4." % reason)
+def picture_only(ffmpeg, path, type_, how):
+    """An MP4 with the picture and nothing else: no sound, subtitles, title or location. Empty if that failed."""
     source = {"mp4": "mov", "mov": "mov", "3gp": "mov", "webm": "matroska", "mkv": "matroska", "avi": "avi"}[type_]
     with tempfile.TemporaryDirectory(prefix="koehashi-clip-") as folder:
         out = Path(folder) / "clip.mp4"
         try:
-            # Picture only: no sound, subtitles, title or other text goes along.
             # Two seconds more than the limit, so that a longer clip is noticed.
             done = subprocess.run(
                 [ffmpeg, "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-f", source,
                  "-i", "file:" + str(path.resolve()), "-map", "0:v:0", "-map_metadata", "-1", "-map_chapters", "-1",
-                 "-t", str(MAX_SECONDS + 2), "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264",
-                 "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)],
+                 "-t", str(MAX_SECONDS + 2), *how, "-movflags", "+faststart", str(out)],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=CONVERT_SECONDS)
-            data = out.read_bytes() if done.returncode == 0 else b""
+            return out.read_bytes() if done.returncode == 0 else b""
         except (OSError, subprocess.TimeoutExpired):
-            data = b""
-    if not data:
-        raise ClipProblem("ffmpeg could not convert the clip to MP4. The file may be damaged.")
-    if len(data) > MAX_BYTES:
-        raise ClipProblem("The converted clip is larger than %d MB, which is the limit." % (MAX_BYTES >> 20))
-    return data
+            return b""
