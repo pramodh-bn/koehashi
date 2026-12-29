@@ -9,6 +9,7 @@ Offline. Every key is made up, and the key saved on this computer is never read.
 import contextlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -557,6 +558,39 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(record["turns"][0]["heard_text"], "[mock] Good morning. How are you?")
         self.assertEqual(record["turns"][1]["recognized_text"], "[mock] I am fine, thank you.")
         self.assertEqual([p.name for p in (folder / "run").iterdir()], ["record.json"])
+
+    def test_ctrl_c_cancels_the_turn_and_deletes_the_upload(self):
+        stub = LiveStub(outcomes={"recognition": ("in_progress", "")})
+        self.addCleanup(stub.close)
+        folder = Path(tempfile.mkdtemp(prefix="stage8-"))
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        # The child sends itself the Ctrl+C signal when its input closes.
+        code = ("import signal, sys, threading; sys.path.insert(0, sys.argv[1]); import server; "
+                "threading.Thread(target=lambda: (sys.stdin.read(), signal.raise_signal(signal.SIGINT)), daemon=True).start(); "
+                "sys.exit(server.main(['--live', '--port', '0', '--out', sys.argv[2]]))")
+        environ = dict(os.environ, **{KEY_NAME: STUB_KEY, "SIGN_SPEAK_BASE_URL": stub.base_url,
+                                          "KOEHASHI_KEY_SOURCE": "process"})
+        proc = subprocess.Popen([sys.executable, "-B", "-c", code, str(STAGE8), str(folder)], env=environ, encoding="utf-8",
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait, 10)
+        self.addCleanup(proc.kill)
+        line = proc.stdout.readline()
+        self.assertIn("LIVE mode", line)
+        app = Running.__new__(Running)
+        app.address = line.split("Open ")[1].strip().rstrip("/")
+        app.record_turn("deaf")
+        deadline = time.monotonic() + 10
+        while not stub.sent(*CREATE["recognition"]) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        proc.stdin.close()
+        self.assertEqual(proc.wait(20), 0)
+        said = proc.stdout.read()
+        self.assertIn("stopping", said)
+        self.assertNotIn(STUB_KEY, said)
+        turn = json.loads((folder / "record.json").read_text(encoding="utf-8"))["turns"][0]
+        self.assertEqual((turn["status"], turn["cleanup"]["complete"]), ("stopped", True))
+        self.assertEqual((sorted(stub.deleted), len(stub.files)), (sorted(stub.files), 1))
 
     def test_mock_keeps_no_recording(self):
         app = Running()

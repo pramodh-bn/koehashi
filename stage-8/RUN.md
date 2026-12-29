@@ -76,7 +76,7 @@ If a step fails, both pages name it. Stop after the same failure happens twice.
 
 `record.json` is updated during the conversation. It holds the text heard, the text IRIS 5 recognized and the text the signer approved. For each step it has the times, HTTP and job statuses, job and file ids, billed seconds, estimated cost and errors. Recordings, the avatar video and the voice are never written to disk. The key, download links and Sign-Speak's error text are not saved either.
 
-Each upload is deleted from Sign-Speak when its recording has been processed, also after a failure or a cancel. If that cannot be confirmed, both pages say so, and the file ids are in the record.
+Each upload is deleted from Sign-Speak when its recording has been processed, also after a failure or a cancel. If that cannot be confirmed, both pages say so, and the file ids are in the record. Stop the server with Ctrl+C: it cancels an open turn and deletes its upload first. Closing the terminal window skips that; the ids of files still to delete are then in the record.
 
 Speech has no usage figure in the API reply, so its billed seconds are the length of the audio received. Costs are estimates; the Sign-Speak account shows the real charge.
 
