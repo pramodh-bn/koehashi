@@ -37,7 +37,8 @@ export function createMockSignSpeak({ avatar = true } = {}) {
     offers: [], // SDP offers received
     requests: [], // { method, url, authorization }
     received: [], // events the page sent
-    emit(event) { channel.send(JSON.stringify({ event_id: crypto.randomUUID(), client_event_id: null, ...event })); },
+    // Events after a hang-up have nowhere to go.
+    emit(event) { if (channel) channel.send(JSON.stringify({ event_id: crypto.randomUUID(), client_event_id: null, ...event })); },
     channelState: () => (channel ? channel.readyState : 'none'),
   };
   let pc = null;
@@ -150,6 +151,7 @@ export function createMockSignSpeak({ avatar = true } = {}) {
       signing = null;
       queue = [];
       if (picture) picture.stop();
+      channel = null; // a new call must not find the old channel
       if (pc) setTimeout((old) => old.close(), 100, pc); // late events still arrive, as on a network
       return new Response('{"id":"call_mock","deleted":true}', { status: 200 });
     }

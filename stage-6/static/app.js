@@ -212,6 +212,7 @@ function send(type, fields) {
 
 function closeCall(reason) {
   const closing = call;
+  // Best effort: the hang-up that follows ends the avatar even if this is lost.
   if (closing && conversation.avatarMayContinue(state)) send('slg.cancel');
   if (closing) recorder.close(reason);
   avatarStream = null;

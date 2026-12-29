@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler
@@ -35,7 +36,7 @@ import test_stage6 as kit  # noqa: E402  (server and vendor stub)
 # The camera is a canvas, because the browser's own fake camera sometimes fails
 # or hangs when it is reopened quickly. browser_camera uses the browser's one.
 PROBE = """
-window.probe = {camera: 0, constraints: [], spoken: [], tracks: [], fetches: [], peers: []};
+window.probe = {camera: 0, constraints: [], spoken: [], sent: [], tracks: [], fetches: [], peers: []};
 const drawnCamera = () => {
   const canvas = Object.assign(document.createElement('canvas'), {width: 320, height: 240});
   const draw = canvas.getContext('2d'); let n = 0;
@@ -56,6 +57,11 @@ md.getUserMedia = async (c) => {
 };
 const f = window.fetch.bind(window);
 window.fetch = (u, i) => { probe.fetches.push([(i && i.method) || 'GET', String(u)]); return f(u, i); };
+const chan = RTCDataChannel.prototype, rawSend = chan.send;
+chan.send = function (data) {
+  if (this.label === 'sign-speak-events') probe.sent.push(JSON.parse(data).type);
+  return rawSend.call(this, data);
+};
 const PC = window.RTCPeerConnection;
 window.RTCPeerConnection = class extends PC { constructor(...a) { super(...a); probe.peers.push(this); } };
 speechSynthesis.speak = (u) => { probe.spoken.push(u.text); setTimeout(() => u.onend && u.onend(), 20); };
@@ -531,7 +537,9 @@ def check_avatar_stop_and_replace(b):
     ids = [e["event_id"] for e in avatar_events(page, 5)]
     expect(len(set(ids)) == 5, "event ids repeat")
     page.click("btn-hangup")
-    page.until("koehashiMock.received.filter(e => e.type === 'slg.cancel').length === 3", "ending did not cancel the avatar")
+    # Sent, but it may not arrive: the call closes at the same moment.
+    page.until("probe.sent.filter(t => t === 'slg.cancel').length === 3", "ending did not cancel the avatar")
+    page.until("koehashiMock.requests.some(r => r.method === 'DELETE')", "the call was not ended")
     avatar_says(page, "session ended before the avatar finished")
     expect(not page.visible("avatar-box") and page.disabled("btn-avatar-stop"), "avatar left on after the session")
     return "a new reply replaces the old one; stop, sign again and End session work; text always kept"
@@ -574,22 +582,27 @@ def check_no_avatar_video(b):
     return "without avatar video the page says so, shows text and spends nothing on it"
 
 
-def save(page):
-    """Press Save, and return (file name, parsed file) from a real download."""
-    folder = Path(tempfile.mkdtemp(prefix="stage6-save-"))
-    try:
-        page.cdp.call("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(folder)})
-        page.click("btn-save")
-        deadline = time.monotonic() + 10
+SAVING = threading.Lock()  # one download folder for all tabs, so saves take turns
+DOWNLOADS = []  # that folder, and the connection that keeps it set
+
+
+def save(page, press=None):
+    """Press Save, and return (file name, parsed file, text) from a real download."""
+    with SAVING:
+        folder = DOWNLOADS[0]
+        for old in folder.glob("*"):
+            old.unlink()
+        (press or (lambda: page.click("btn-save")))()
+        deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            files = list(folder.glob("*.json"))
-            if files and files[0].stat().st_size:
-                raw = files[0].read_text(encoding="utf-8")
-                return files[0].name, json.loads(raw), raw
+            for path in folder.glob("*.json"):
+                try:
+                    raw = path.read_text(encoding="utf-8")
+                    return path.name, json.loads(raw), raw
+                except (OSError, ValueError):
+                    pass  # still being written
             time.sleep(0.05)
-        raise CheckFailed("nothing was downloaded")
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
+        raise CheckFailed("nothing was downloaded (page says: %s)" % page.text("save-state"))
 
 
 def no_secrets(raw):
@@ -675,8 +688,7 @@ def check_keyboard_only(b):
     page.key("Enter", 13, "\r")
     avatar_says(page, "finished signing: “Two.”")
     tab_to("btn-save")
-    page.key(" ", 32, " ")
-    page.until("document.getElementById('save-state').textContent !== ''", "saving by keyboard failed")
+    save(page, lambda: page.key(" ", 32, " "))
     for element in ("btn-replay", "fallback-link"):
         tab_to(element)
     for element, role in (("status", "status"), ("error", "alert")):
@@ -912,6 +924,15 @@ def check_live_not_configured(b):
 CHECKS = [(name[6:], fn) for name, fn in list(globals().items()) if name.startswith("check_")]
 
 
+def keep_downloads_inside(profile, port, path):
+    """Files saved by the tests must never reach the user's Downloads folder."""
+    folder = Path(profile) / "saved-by-tests"
+    folder.mkdir(exist_ok=True)
+    ws = stage4.WebSocket("127.0.0.1", port, path)
+    stage4.CDP(ws).call("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(folder)})
+    DOWNLOADS[:] = [folder, ws]
+
+
 def start_browser(path, profile):
     proc = subprocess.Popen(
         [path, "--headless=new", "--disable-gpu", "--remote-debugging-port=0", "--user-data-dir=" + profile, "--no-first-run",
@@ -923,8 +944,10 @@ def start_browser(path, profile):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         try:
-            return proc, int(port_file.read_text().split()[0])
-        except (OSError, ValueError, IndexError):
+            port, path = port_file.read_text().split()
+            keep_downloads_inside(profile, int(port), path)
+            return proc, int(port)
+        except (OSError, ValueError):
             time.sleep(0.1)
     proc.kill()
     raise RuntimeError("the browser did not start")
