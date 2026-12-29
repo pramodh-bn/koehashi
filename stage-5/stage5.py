@@ -328,9 +328,10 @@ STAGE5_PAGE = """<!DOCTYPE html>
       }
     }
 
-    // Fire every step's relay request at once. The service queues them
-    // (single-flight) instead of rejecting with 409/429; each line reports its
-    // honest queue status, then the exact relay text, strictly in order.
+    // Submit every step's relay request back to back, in step order, without
+    // waiting for any relay to finish. The service queues them by arrival
+    // (single-flight) instead of rejecting with 409/429, so each submission is
+    // awaited before the next one: concurrent POSTs could arrive out of order.
     async function runAll() {
       if (running || !clips.length) return;
       running = true;
@@ -347,22 +348,26 @@ STAGE5_PAGE = """<!DOCTYPE html>
       });
       const statuses = [];
       try {
-        const ids = await Promise.all(clips.map(async (clip, i) => {
+        const ids = [];
+        for (let i = 0; i < clips.length; i++) {
           const res = await fetch('/turns', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ input: clip.caption }),
+            body: JSON.stringify({ input: clips[i].caption }),
           });
           statuses.push(res.status);
           const body = await res.json().catch(() => ({}));
           if (!res.ok || !body.turn_id) throw new Error('step ' + (i + 1) + ' was refused: HTTP ' + res.status);
-          return body.turn_id;
-        }));
+          ids.push(body.turn_id);
+        }
         const done = new Array(clips.length).fill(false);
         let exact = 0;
-        const order = [];
+        let inOrder = true;
         for (let tick = 0; tick < MAX_POLLS * 4 && done.some((d) => !d); tick++) {
-          for (let i = 0; i < clips.length; i++) {
+          // Last step first: an earlier step is always read after a later one, so
+          // "later done, earlier not done" is a real order violation and never
+          // an artefact of a step finishing between two reads.
+          for (let i = clips.length - 1; i >= 0; i--) {
             if (done[i]) continue;
             const turn = await (await fetch('/turns/' + ids[i])).json();
             if (waiting(turn)) {
@@ -373,19 +378,17 @@ STAGE5_PAGE = """<!DOCTYPE html>
               lines[i].textContent = clips[i].caption + ' — relayed: ' + turn.relay_text +
                 (ok ? ' (word-for-word)' : ' (differs)');
               done[i] = true;
-              order.push(i);
             } else if (turn.state === 'failed') {
               lines[i].textContent = clips[i].caption + ' — failed (vendor error; not a local queue rejection)';
               done[i] = true;
-              order.push(i);
             } else {
               lines[i].textContent = clips[i].caption + ' — ' + turn.state;
             }
           }
+          if (done.lastIndexOf(true) > done.indexOf(false) && done.includes(false)) inOrder = false;
           if (done.some((d) => !d)) await sleep(POLL_MS);
         }
         const accepted = statuses.filter((s) => s === 202).length;
-        const inOrder = order.every((v, k) => k === 0 || v > order[k - 1]);
         $('sim-run-all-summary').textContent = 'Accepted ' + accepted + '/' + clips.length +
           ' with HTTP 202 (none refused locally); relayed in order: ' + (inOrder ? 'yes' : 'no') +
           '; word-for-word ' + exact + '/' + clips.length + '.';

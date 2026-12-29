@@ -80,6 +80,19 @@ class LiveFaceCarriedTests(unittest.TestCase):
         self.assertIn("faceConnect.addEventListener('click', connectFace)", JOINED)
 
 
+class RunAllOrderTests(unittest.TestCase):
+    """Run-all must submit in step order: the queue is FIFO by arrival, so
+    concurrent POSTs made the relayed order (and the summary) nondeterministic."""
+
+    def test_run_all_awaits_each_submission_before_the_next(self):
+        page = (STAGE5 / "stage5.py").read_text(encoding="utf-8")
+        body = page.split("async function runAll()", 1)[1].split("function nextStep()", 1)[0]
+        self.assertNotIn("Promise.all", body)
+        submit = body.split("const ids = [];", 1)[1].split("ids.push(", 1)[0]
+        self.assertIn("for (let i = 0; i < clips.length; i++)", submit)
+        self.assertIn("await fetch('/turns'", submit)
+
+
 class NoMediaCommittedTests(unittest.TestCase):
     def test_no_sample_media_tracked_or_in_stage_folder(self):
         out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"],

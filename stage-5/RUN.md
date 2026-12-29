@@ -37,4 +37,4 @@ Napster rate-limits session creation, so this service never starts more than one
 
 - `KOEHASHI_NAPSTER_COOLDOWN_SECONDS` sets the spacing in seconds. Default: **25** against the live Napster API, **0** in deterministic mock mode (no artificial waiting).
 - This protects against our own bursts only. It does not bypass or hide upstream limits: if Napster still refuses a session, the turn fails with the vendor error as before (one retry, unchanged).
-- Stage 5 screen: **Run all steps (relay only, queued)** fires every step at once and shows each one queued, then relayed in order, word for word.
+- Stage 5 screen: **Run all steps (relay only, queued)** submits every step back to back in step order and shows each one queued, then relayed in order, word for word.
