@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Koehashi — Live signing</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header>
+    <h1>Koehashi — Live signing</h1>
+    <p>New for the IRIS 5 Hackathon. A Deaf person signs, checks the English, and decides what is said.</p>
+  </header>
+  <p id="mode-banner" class="banner" role="note">Checking recognition mode…</p>
+
+  <main>
+    <p id="status" class="status" role="status" aria-live="polite">Not connected.</p>
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <div class="panels">
+      <section class="card" aria-labelledby="deaf-title">
+        <h2 id="deaf-title">Deaf person</h2>
+
+        <div id="consent" class="notice">
+          <h3>Before the camera turns on</h3>
+          <p id="consent-text"></p>
+          <ul>
+            <li>The microphone is not used.</li>
+            <li>This app does not record or save your video.</li>
+            <li>Nothing is said aloud until you approve it.</li>
+          </ul>
+        </div>
+        <div class="controls">
+          <button type="button" id="btn-connect" class="primary" disabled>I agree — start camera</button>
+          <button type="button" id="btn-hangup" disabled>End session</button>
+          <span id="time-left" class="meta"></span>
+        </div>
+
+        <video id="self-view" class="self-view" autoplay playsinline muted aria-label="Your camera"></video>
+
+        <div class="controls">
+          <button type="button" id="btn-start" class="primary" disabled>Start signing</button>
+          <button type="button" id="btn-stop" class="primary" disabled>Stop signing</button>
+        </div>
+
+        <div id="interim-box" hidden>
+          <h3>So far (may change)</h3>
+          <p id="interim" class="interim"></p>
+        </div>
+
+        <div id="review" class="review" hidden>
+          <h3>Is this what you signed?</h3>
+          <p class="meta">What recognition returned (kept unchanged):</p>
+          <blockquote id="review-raw"></blockquote>
+          <p id="review-meta" class="meta"></p>
+          <label for="review-draft">Correct it here if needed:</label>
+          <textarea id="review-draft" rows="3" maxlength="1000"></textarea>
+          <div class="controls">
+            <button type="button" id="btn-approve" class="primary">Approve and say it</button>
+            <button type="button" id="btn-again">Discard and sign again</button>
+            <button type="button" id="btn-discard">Discard</button>
+          </div>
+        </div>
+
+        <div class="incoming">
+          <h3>Reply from the hearing person</h3>
+          <p id="reply-latest" class="large" aria-live="polite">No reply yet.</p>
+          <p class="meta">Shown as text. This version does not have a signing avatar.</p>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="hearing-title">
+        <h2 id="hearing-title">Hearing person</h2>
+        <div class="incoming">
+          <h3>What the Deaf person approved</h3>
+          <p id="approved-latest" class="large" aria-live="polite">Nothing yet.</p>
+          <div class="controls">
+            <button type="button" id="btn-replay" disabled>Say it again</button>
+            <span id="voice-state" class="meta"></span>
+          </div>
+        </div>
+
+        <form id="reply-form">
+          <label for="reply-text">Your reply:</label>
+          <textarea id="reply-text" rows="3" maxlength="1000"></textarea>
+          <div class="controls"><button type="submit" id="btn-reply" class="primary">Send reply</button></div>
+        </form>
+
+        <h3>Conversation</h3>
+        <ol id="history" class="history"></ol>
+      </section>
+    </div>
+
+    <p>
+      If live recognition is not available, use the
+      <a id="fallback-link" href="http://localhost:8080/stage-5">scripted demonstration (Stage 5)</a>.
+      It plays prerecorded clips with supplied captions and does no recognition. It runs as a separate program.
+    </p>
+
+    <details>
+      <summary>Session record (for testing)</summary>
+      <p class="meta">Kept in this page only and lost on reload. Recognition seconds used, as reported by Sign-Speak:
+        <span id="usage">none yet</span></p>
+      <pre id="session-record" tabindex="0" aria-label="Session record">[]</pre>
+    </details>
+  </main>
+  <noscript>This page needs JavaScript.</noscript>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
