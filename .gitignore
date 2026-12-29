@@ -15,3 +15,6 @@ stage-4/turns.log
 samples/
 stage-5/data/
 stage-5/turns.log
+
+# Stage 7 round-trip results stay on this computer.
+stage-7/runs/
