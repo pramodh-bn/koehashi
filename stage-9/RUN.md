@@ -2,7 +2,9 @@
 
 New for the IRIS 5 Hackathon. One command sends one short signing clip to IRIS 5 and prints exactly the text that comes back.
 
-**Status: tested offline only. No live run has been made.**
+**Status: three live clips were sent on 2026-12-29.** IRIS 5 returned the claimed meaning for all three, with small differences in wording for one. The relative scores were 0.916 to 0.989, which does not say how correct the text is. Each clip took 17 to 21 seconds. The estimated cost was about $0.03 in total, and all uploads were deleted.
+
+This is weak evidence. The clips appear to be Sign-Speak's own demo videos, because the signer's shirt has its logo, and IRIS 5 may have been trained on similar ones. The claimed meanings come from the file names. The source and license of the clips must be confirmed before they are shown anywhere.
 
 ## Run it
 
