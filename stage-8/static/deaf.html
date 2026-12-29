@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Koehashi — Deaf person</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header>
+    <h1>Koehashi — Deaf person</h1>
+    <p>You see the hearing person’s words signed. You sign, check the English, and decide what is said.</p>
+  </header>
+  <p id="mode-banner" class="banner" role="note">Checking the mode…</p>
+
+  <main>
+    <p id="status" class="status" role="status" aria-live="polite">Connecting…</p>
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <div class="panels">
+      <section class="card" aria-labelledby="in-title">
+        <h2 id="in-title">From the hearing person</h2>
+        <p id="incoming" class="large" aria-live="polite">Nothing yet.</p>
+        <video id="avatar" class="avatar-view" controls playsinline muted hidden aria-label="AI avatar signing the text above"></video>
+        <div id="avatar-controls" class="controls" hidden>
+          <button type="button" id="btn-again">Play again</button>
+          <button type="button" id="btn-slow">Play at half speed</button>
+        </div>
+        <p id="play-state" class="meta" role="status"></p>
+        <p class="meta">The text is what a computer heard. The avatar signs that text.</p>
+      </section>
+
+      <section class="card" aria-labelledby="out-title">
+        <h2 id="out-title">Your turn to sign</h2>
+        <div id="consent" class="notice">
+          <h3>Before the camera turns on</h3>
+          <p id="consent-text"></p>
+          <ul>
+            <li>The microphone is not used.</li>
+            <li>Only what you record between Start and Stop is used, and this app does not save your video.</li>
+            <li>The hearing person sees and hears nothing until you approve the text.</li>
+          </ul>
+        </div>
+        <div class="controls">
+          <button type="button" id="btn-connect" class="primary" disabled>I agree — start camera</button>
+          <button type="button" id="btn-off" disabled>Turn camera off</button>
+        </div>
+        <video id="self-view" class="self-view" autoplay playsinline muted hidden aria-label="Your camera"></video>
+        <div class="controls">
+          <button type="button" id="btn-start" class="primary" disabled>Start signing</button>
+          <button type="button" id="btn-stop" class="primary" disabled>Stop signing</button>
+          <button type="button" id="btn-cancel" disabled>Cancel this turn</button>
+        </div>
+
+        <div id="review" class="review" hidden>
+          <h3>Is this what you signed?</h3>
+          <p class="meta">IRIS 5 recognized:</p>
+          <blockquote id="review-raw"></blockquote>
+          <p id="review-meta" class="meta"></p>
+          <label for="review-draft">Text to say aloud (you can change it)</label>
+          <textarea id="review-draft" rows="3" maxlength="1000"></textarea>
+          <div class="controls">
+            <button type="button" id="btn-approve" class="primary">Approve and say it</button>
+            <button type="button" id="btn-discard">Discard</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <section class="card" aria-labelledby="history-title">
+      <h2 id="history-title">Conversation</h2>
+      <ol id="history" class="history"></ol>
+      <details>
+        <summary>Times and estimated cost</summary>
+        <div class="scroll" tabindex="0" role="region" aria-label="Times and estimated cost of each step">
+          <table>
+            <thead><tr><th scope="col">Turn</th><th scope="col">Step</th><th scope="col">Result</th><th scope="col">Time</th><th scope="col">Billed seconds</th><th scope="col">Estimated cost</th></tr></thead>
+            <tbody id="steps"></tbody>
+          </table>
+        </div>
+        <p id="cost" class="meta"></p>
+      </details>
+      <p class="meta">The text of the conversation is saved on this computer. The avatar is AI, not a human interpreter, and any step can make mistakes.
+        <a id="fallback-link" href="#">Prerecorded demonstration (Stage 5)</a></p>
+    </section>
+  </main>
+  <script type="module" src="/deaf.js"></script>
+</body>
+</html>

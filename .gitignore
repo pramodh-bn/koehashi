@@ -18,3 +18,6 @@ stage-5/turns.log
 
 # Stage 7 round-trip results stay on this computer.
 stage-7/runs/
+
+# Stage 8 conversation records stay on this computer.
+stage-8/runs/

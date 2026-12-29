@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Koehashi — Hearing person</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header>
+    <h1>Koehashi — Hearing person</h1>
+    <p>You speak, and an AI avatar signs it. The Deaf person signs, and you hear the text they approve.</p>
+  </header>
+  <p id="mode-banner" class="banner" role="note">Checking the mode…</p>
+
+  <main>
+    <p id="status" class="status" role="status" aria-live="polite">Connecting…</p>
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <div class="panels">
+      <section class="card" aria-labelledby="in-title">
+        <h2 id="in-title">From the Deaf person</h2>
+        <p id="incoming" class="large" aria-live="polite">Nothing yet.</p>
+        <audio id="voice" controls hidden aria-label="Voice of the approved text"></audio>
+        <p id="play-state" class="meta" role="status"></p>
+        <p class="meta">You only see text that the signer has checked and approved.</p>
+      </section>
+
+      <section class="card" aria-labelledby="out-title">
+        <h2 id="out-title">Your turn to speak</h2>
+        <div id="consent" class="notice">
+          <h3>Before the microphone turns on</h3>
+          <p id="consent-text"></p>
+          <ul>
+            <li>Only what you record between Start and Stop is used.</li>
+            <li>This app does not save your voice.</li>
+            <li>What you say is signed by an AI avatar as soon as it is turned into text.</li>
+          </ul>
+        </div>
+        <div class="controls">
+          <button type="button" id="btn-connect" class="primary" disabled>I agree — turn on microphone</button>
+          <button type="button" id="btn-off" disabled>Turn microphone off</button>
+        </div>
+        <div class="controls">
+          <button type="button" id="btn-start" class="primary" disabled>Start speaking</button>
+          <button type="button" id="btn-stop" class="primary" disabled>Stop speaking</button>
+          <button type="button" id="btn-cancel" disabled>Cancel this turn</button>
+        </div>
+      </section>
+    </div>
+
+    <section class="card" aria-labelledby="history-title">
+      <h2 id="history-title">Conversation</h2>
+      <ol id="history" class="history"></ol>
+      <details>
+        <summary>Times and estimated cost</summary>
+        <div class="scroll" tabindex="0" role="region" aria-label="Times and estimated cost of each step">
+          <table>
+            <thead><tr><th scope="col">Turn</th><th scope="col">Step</th><th scope="col">Result</th><th scope="col">Time</th><th scope="col">Billed seconds</th><th scope="col">Estimated cost</th></tr></thead>
+            <tbody id="steps"></tbody>
+          </table>
+        </div>
+        <p id="cost" class="meta"></p>
+      </details>
+      <p class="meta">The text of the conversation is saved on this computer. The avatar is AI, not a human interpreter, and any step can make mistakes.
+        <a id="fallback-link" href="#">Prerecorded demonstration (Stage 5)</a></p>
+    </section>
+  </main>
+  <script type="module" src="/speaker.js"></script>
+</body>
+</html>

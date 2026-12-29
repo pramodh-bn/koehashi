@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""Stage 8 browser checks: the two pages in a real browser, side by side.
+
+Offline: Sign-Speak is a strict stand-in on this computer, and the camera and
+microphone are the browser's fake devices. No key and no credit is used.
+
+    python harness/stage8.py [--only NAME] [--jobs N]
+"""
+
+import argparse
+import concurrent.futures
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.append(str(HERE))
+import stage4  # noqa: E402
+import stage6  # noqa: E402  (browser start-up, page driver, camera probe)
+import test_stage8 as kit  # noqa: E402  (stand-in and running app)
+from stage6 import CheckFailed, expect  # noqa: E402
+
+CREATE = kit.CREATE
+START_ENABLED = "!document.getElementById('btn-start').disabled"
+IN_REVIEW = "document.getElementById('review').offsetParent"
+STATUS = "document.getElementById('status').textContent"
+ALL_TEXT = "document.documentElement.innerHTML + [...document.querySelectorAll('textarea')].map((e) => e.value).join(' ')"
+
+
+class Bench:
+    def __init__(self, dev_port):
+        self.dev_port = dev_port
+        self.open = []
+
+    def app(self, stub=None, **options):
+        app = kit.Running(stub, **options)
+        self.open.append(app)
+        return app
+
+    def live(self, trouble=None, outcomes=None, **options):
+        stub = kit.LiveStub(trouble, outcomes)
+        self.open.append(stub)
+        return stub, self.app(stub, **options)
+
+    def page(self, app, side, connect=True, **kwargs):
+        page = stage6.Page(self.dev_port, app.address + "/" + side, app.address.rpartition(":")[2], **kwargs)
+        self.open.append(page)
+        page.js("window.browserCamera = true")
+        if connect:
+            page.until("!document.getElementById('btn-connect').disabled", "the consent button is not available")
+            page.click("btn-connect")
+            page.until(START_ENABLED, "not ready after agreeing")
+        return page
+
+    def pages(self, app):
+        return self.page(app, "speaker"), self.page(app, "deaf")
+
+    def close(self):
+        for thing in reversed(self.open):
+            try:
+                thing.close()
+            except Exception:
+                pass
+
+
+def record(page, seconds=0.8):
+    page.until(START_ENABLED, "Start is not available")
+    page.click("btn-start")
+    page.until("!document.getElementById('btn-stop').disabled", "Stop is not available while recording")
+    time.sleep(seconds)
+    page.click("btn-stop")
+
+
+def shows(page, element, text, timeout=15):
+    page.until("document.getElementById(%s).textContent.includes(%s)" % (json.dumps(element), json.dumps(text)),
+               "%s does not show %r" % (element, text), timeout)
+
+
+def sign(page):
+    record(page)
+    page.until(IN_REVIEW, "no review of the recognized text")
+
+
+def uploaded(stub, index):
+    """The recording inside the multipart body that the server sent."""
+    body = stub.sent("POST", "/v1/files")[index][3]
+    return body.split(b"\r\n\r\n", 2)[2].rpartition(b"\r\n--")[0]
+
+
+def check_nothing_before_consent(b):
+    _stub, app = b.live()
+    for side, wanted in (("speaker", "audio"), ("deaf", "video")):
+        page = b.page(app, side, connect=False)
+        page.until("!document.getElementById('btn-connect').disabled", "no consent button")
+        expect("train its AI models" in page.text("consent-text"), "the consent text does not name the training use")
+        expect(page.disabled("btn-start"), "Start is available before consent")
+        expect(page.js("probe.camera") == 0, "a device was opened before consent")
+        page.click("btn-connect")
+        page.until(START_ENABLED, "not ready")
+        asked = page.js("probe.constraints[0]")
+        expect(bool(asked[wanted]) and not asked["video" if wanted == "audio" else "audio"], "asked for %s" % asked)
+        page.click("btn-off")
+        page.until("probe.tracks.every((t) => t.readyState === 'ended')", "a device stayed on")
+        expect(page.disabled("btn-start") and page.visible("consent"), "still ready after turning the device off")
+        expect(page.js("probe.camera") == 1, "the device was opened again")
+    return "no device before agreeing; microphone or camera only; off stops it"
+
+
+def check_full_exchange(b):
+    stub, app = b.live()
+    speaker, deaf = b.pages(app)
+    expect(speaker.js("document.title") != deaf.js("document.title"), "both pages have the same title")
+    record(speaker, 1.2)
+    shows(deaf, "incoming", kit.HEARD)
+    deaf.until("document.getElementById('avatar').currentTime > 0.1", "the avatar video does not play")
+    with wave.open(io.BytesIO(uploaded(stub, 0))) as sound:
+        seconds = sound.getnframes() / sound.getframerate()
+        expect((sound.getnchannels(), sound.getframerate()) == (1, 16000), "the sound is not 16 kHz mono")
+        expect(0.8 < seconds < 3, "1.2 s of speech became %.1f s" % seconds)
+        expect(any(sound.readframes(sound.getnframes())), "the sound is silent")
+
+    deaf.until("document.getElementById('avatar').ended", "the avatar video did not end")
+    for button, speed in (("btn-again", 1), ("btn-slow", 0.5)):
+        deaf.click(button)
+        deaf.until("!document.getElementById('avatar').ended && document.getElementById('avatar').currentTime > 0.05"
+                   " && document.getElementById('avatar').playbackRate === %s" % speed, "%s does not replay" % button)
+        deaf.until("document.getElementById('avatar').ended", "the replay did not end")
+
+    sign(deaf)
+    expect(deaf.text("review-raw") == kit.IRIS_TEXT, "the signer sees %r" % deaf.text("review-raw"))
+    expect("does not tell you whether the text is right" in deaf.text("review-meta"), "the score is not explained")
+    shows(speaker, "status", "The signer is checking the text.")
+    expect(kit.IRIS_TEXT not in speaker.js(ALL_TEXT), "unapproved text is on the hearing page")
+    expect(not stub.sent(*CREATE["speech"]), "a voice was made before approval")
+    video = uploaded(stub, 1)
+    expect(video[4:8] == b"ftyp" and b"avc1" in video, "the signing video is not H.264 in MP4")
+
+    deaf.set_text("review-draft", "Corrected <b>by</b> the signer")
+    deaf.click("btn-approve")
+    shows(speaker, "incoming", "Corrected <b>by</b> the signer")
+    shows(speaker, "play-state", "Speaking the approved text.")
+    expect(json.loads(stub.sent(*CREATE["speech"])[0][3])["input"] == "Corrected <b>by</b> the signer", "other text was spoken")
+    expect(kit.IRIS_TEXT not in speaker.js(ALL_TEXT), "the uncorrected text reached the hearing page")
+    for page in (speaker, deaf):
+        page.until("document.getElementById('history').children.length === 2", "the conversation is incomplete")
+        expect(page.js("document.getElementById('steps').children.length") == 4, "not every step is listed")
+    expect(sorted(stub.deleted) == sorted(stub.files), "an upload was left behind")
+    return "speech became signing, signing became approved speech; replay and half speed work"
+
+
+def check_video_length(b):
+    probe = shutil.which("ffprobe")
+    if not probe:
+        return "skipped: no ffprobe"
+    stub, app = b.live()
+    deaf = b.page(app, "deaf")
+    record(deaf, 2.0)
+    deaf.until(IN_REVIEW, "no review")
+    with tempfile.TemporaryDirectory() as folder:
+        file = Path(folder) / "fake-camera.mp4"
+        file.write_bytes(uploaded(stub, 0))
+        out = subprocess.run([probe, "-v", "error", "-show_entries", "format=duration:stream=codec_name,codec_type",
+                              "-of", "json", str(file)], capture_output=True, text=True, timeout=30).stdout
+    data = json.loads(out)
+    expect([s["codec_name"] for s in data["streams"]] == ["h264"], "streams: %s" % data["streams"])
+    expect(1.5 < float(data["format"]["duration"]) < 3.5, "2 s became %s s" % data["format"]["duration"])
+    return "H.264, no sound, %s s" % data["format"]["duration"]
+
+
+def check_one_side_at_a_time(b):
+    _stub, app = b.live()
+    speaker, deaf = b.pages(app)
+    for one, other, words in ((deaf, speaker, "The Deaf person is signing."), (speaker, deaf, "The hearing person is speaking.")):
+        one.click("btn-start")
+        shows(other, "status", words)
+        expect(other.disabled("btn-start") and other.disabled("btn-cancel"), "the other side can act too")
+        one.click("btn-cancel")
+        other.until(START_ENABLED, "the other side is still blocked after a cancel")
+    expect(app.record()["turns"] == [], "a canceled recording was kept")
+    return "either side can start; the other waits and is told why"
+
+
+def check_double_clicks(b):
+    stub, app = b.live()
+    speaker, deaf = b.pages(app)
+    twice = "(() => {const e = document.getElementById('%s'); e.click(); e.click(); e.click();})()"
+    deaf.js(twice % "btn-start")
+    deaf.until("!document.getElementById('btn-stop').disabled", "not recording")
+    time.sleep(0.6)
+    deaf.js(twice % "btn-stop")
+    deaf.until(IN_REVIEW, "no review")
+    deaf.js(twice % "btn-approve")
+    shows(speaker, "incoming", kit.IRIS_TEXT)
+    posts = [u for m, u in deaf.js("probe.fetches") if m == "POST"]
+    expect(posts == ["/turns", "/turns/1/recording", "/turns/1/approve"], "sent %s" % posts)
+    expect([len(stub.sent(*CREATE[k])) for k in ("recognition", "speech")] == [1, 1], "a step ran twice")
+    return "three clicks count once"
+
+
+def check_empty_text_and_discard(b):
+    _stub, app = b.live(outcomes={"recognition": ("completed", "")})
+    speaker, deaf = b.pages(app)
+    sign(deaf)
+    expect("IRIS 5 returned no text" in deaf.text("review-raw"), "the empty result is not explained")
+    expect(deaf.disabled("btn-approve"), "an empty text can be approved")
+    deaf.set_text("review-draft", "typed instead")
+    expect(not deaf.disabled("btn-approve"), "typed text cannot be approved")
+    deaf.click("btn-discard")
+    speaker.until(START_ENABLED, "the conversation did not continue")
+    expect(speaker.text("incoming") == "Nothing yet.", "a discarded turn was shown")
+    expect(not deaf.visible("review"), "the review stayed open")
+    return "empty text is explained; a discard says nothing"
+
+
+def check_failures_are_visible(b):
+    refuse = kit.refuse
+    stub, app = b.live({CREATE["avatar"]: [refuse(402, "insufficient_credits")],
+                        CREATE["speech"]: [refuse(401, "invalid_api_key")],
+                        CREATE["recognition"]: [refuse(403, "forbidden")]})
+    speaker, deaf = b.pages(app)
+    record(speaker)
+    for page in (speaker, deaf):
+        shows(page, "error", "insufficient_credits")
+    expect(deaf.text("incoming") == kit.HEARD, "the text was lost with the avatar")
+    expect("Please read it" in deaf.text("play-state") and not deaf.visible("avatar"), "the missing avatar is not explained")
+    record(deaf)
+    shows(deaf, "error", "forbidden")
+    sign(deaf)
+    deaf.until("document.getElementById('error').hidden", "the old error is still shown")
+    deaf.click("btn-approve")
+    shows(speaker, "error", "invalid_api_key")
+    expect(speaker.text("incoming") == kit.IRIS_TEXT, "the approved text was lost with the voice")
+    expect(not speaker.visible("voice"), "a player without a voice is shown")
+    record(speaker)
+    deaf.until("document.getElementById('avatar').currentTime > 0", "no recovery")
+    expect(not speaker.visible("error"), "the old error is still shown")
+    return "each failure is named on both pages, text stays, and the next turn works"
+
+
+def check_cancel_while_working(b):
+    stub, app = b.live(outcomes={"recognition": ("in_progress", "")})
+    speaker, deaf = b.pages(app)
+    record(deaf)
+    shows(speaker, "status", "IRIS 5 is reading the signing")
+    expect(speaker.disabled("btn-cancel"), "the other side can cancel")
+    deaf.click("btn-cancel")
+    speaker.until(START_ENABLED, "still blocked after a cancel")
+    expect(app.record()["turns"][0]["status"] == "stopped", "not recorded as canceled")
+    expect(sorted(stub.deleted) == sorted(stub.files) and stub.files, "the upload was left behind")
+    return "the job is canceled and the upload deleted"
+
+
+def check_device_refused(b):
+    _stub, app = b.live()
+    page = b.page(app, "deaf", connect=False, deny_camera=True)
+    page.until("!document.getElementById('btn-connect').disabled", "no consent button")
+    page.click("btn-connect")
+    shows(page, "error", "could not be turned on")
+    expect(page.disabled("btn-start") and not page.disabled("btn-connect"), "no way to try again")
+    page.js("window.denyCamera = false")
+    page.click("btn-connect")
+    page.until(START_ENABLED, "a second try does not work")
+    return "explained, and can be tried again"
+
+
+def check_camera_lost(b):
+    stub, app = b.live()
+    speaker, deaf = b.pages(app)
+    deaf.click("btn-start")
+    deaf.until("!document.getElementById('btn-stop').disabled", "not recording")
+    deaf.js("probe.tracks.forEach((t) => { t.stop(); t.dispatchEvent(new Event('ended')); })")
+    shows(deaf, "error", "The camera stopped working")
+    speaker.until(START_ENABLED, "the other side is blocked")
+    expect(deaf.visible("consent") and not stub.requests, "a broken recording was sent")
+    return "the turn is dropped, nothing is sent, the other side can go on"
+
+
+def check_time_limit(b):
+    stub, app = b.live()
+    deaf = b.page(app, "deaf")
+    deaf.click("btn-start")
+    shows(deaf, "status", "seconds left")
+    time.sleep(0.8)
+    deaf.js("(() => {const now = Date.now; Date.now = () => now() + 31000;})()")
+    deaf.until(IN_REVIEW, "the recording did not stop by itself")
+    expect(len(stub.sent("POST", "/v1/files")) == 1, "not sent once")
+    return "stops and is sent once after 30 s"
+
+
+def check_live_limit(b):
+    _stub, app = b.live(max_live_turns=1)
+    speaker, deaf = b.pages(app)
+    expect("LIVE" in speaker.text("mode-banner") and "at most 1 live" in speaker.text("mode-banner"), "the limit is not shown")
+    record(speaker)
+    for page in (speaker, deaf):
+        shows(page, "status", "used all its live turns")
+        expect(page.disabled("btn-start"), "another turn can start")
+    return "shown on both pages and enforced"
+
+
+def check_keyboard_only(b):
+    _stub, app = b.live()
+    speaker = b.page(app, "speaker")
+    page = b.page(app, "deaf", connect=False)
+
+    def focused():
+        return page.js("document.activeElement.id")
+
+    def tab_to(element):
+        for _ in range(25):
+            if focused() == element:
+                return
+            page.key("Tab", 9)
+        raise CheckFailed("Tab does not reach " + element)
+    page.until("!document.getElementById('btn-connect').disabled", "no consent button")
+    tab_to("btn-connect")
+    page.key("Enter", 13, "\r")
+    page.until("document.activeElement.id === 'btn-start'", "focus did not move to Start")
+    page.key("Enter", 13, "\r")
+    page.until("document.activeElement.id === 'btn-stop'", "focus did not move to Stop")
+    time.sleep(0.6)
+    page.key("Enter", 13, "\r")
+    page.until("document.activeElement.id === 'review-draft'", "focus did not move to the text")
+    page.key("End", 35)
+    page.cdp.call("Input.insertText", {"text": "!"})
+    tab_to("btn-approve")
+    page.key("Enter", 13, "\r")
+    shows(speaker, "incoming", kit.IRIS_TEXT + "!")
+    page.until("document.activeElement !== document.body", "focus was lost")
+    return "a whole turn with Tab and Enter; Approve is never focused by itself"
+
+
+def check_narrow_screen(b):
+    _stub, app = b.live()
+    speaker, deaf = b.pages(app)
+    record(speaker)
+    shows(deaf, "incoming", kit.HEARD)
+    sign(deaf)
+    for page in (speaker, deaf):
+        page.js("document.querySelector('details').open = true")
+        page.cdp.call("Emulation.setDeviceMetricsOverride", {"width": 360, "height": 740, "deviceScaleFactor": 1, "mobile": True})
+        page.until("innerWidth === 360", "the page is wider than the screen")
+        expect(page.js("document.documentElement.scrollWidth") <= 360, "the page scrolls sideways")
+        small = page.js("[...document.querySelectorAll('button')].filter((e) => e.offsetParent && "
+                        "(e.offsetHeight < 44 || e.getBoundingClientRect().right > 360)).map((e) => e.id)")
+        expect(not small, "too small or cut off: %s" % small)
+        unnamed = page.js("[...document.querySelectorAll('button,textarea,video,audio,a')].filter((e) => !("
+                          "e.textContent.trim() || e.ariaLabel || (e.labels && e.labels.length))).map((e) => e.id)")
+        expect(not unnamed, "no accessible name: %s" % unnamed)
+    return "360 px wide without sideways scrolling; every control has a name"
+
+
+def check_reload_and_close(b):
+    _stub, app = b.live()
+    speaker, deaf = b.pages(app)
+    sign(deaf)
+    deaf.js("location.reload()")
+    deaf.until(IN_REVIEW + " && document.getElementById('review-raw').textContent === %s" % json.dumps(kit.IRIS_TEXT),
+               "the review is gone after a reload")
+    deaf.click("btn-approve")
+    shows(speaker, "play-state", "Speaking")
+    speaker.js("location.reload()")
+    shows(speaker, "play-state", "Press play to hear it.")
+    expect(speaker.js("document.getElementById('voice').paused"), "the voice starts again by surprise")
+    other = b.page(app, "deaf")
+    other.click("btn-start")
+    shows(speaker, "status", "The Deaf person is signing.")
+    other.js("location.href = 'about:blank'")
+    shows(speaker, "status", "Nobody is acting.", timeout=8)
+    return "a reload keeps the review and stays quiet; a closed page frees the turn"
+
+
+def check_server_gone(b):
+    _stub, app = b.live()
+    page = b.page(app, "speaker")
+    app.close()
+    shows(page, "status", "not answering")
+    expect(page.disabled("btn-start"), "a turn can start without the server")
+    return "said plainly"
+
+
+def check_mock_is_labeled(b):
+    app = b.app()
+    speaker, deaf = b.pages(app)
+    for page in (speaker, deaf):
+        expect("MOCK MODE" in page.text("mode-banner"), "mock mode is not labeled")
+        expect("only to the test program on this computer" in page.text("consent-text"), "wrong consent text in mock mode")
+        expect(page.js("document.getElementById('fallback-link').href").endswith("/stage-5"), "no link to Stage 5")
+    record(speaker)
+    shows(deaf, "incoming", "[mock] ")
+    shows(deaf, "play-state", "MOCK avatar")
+    sign(deaf)
+    expect(deaf.text("review-raw").startswith("[mock] "), "a sample answer is not labeled")
+    deaf.click("btn-approve")
+    shows(speaker, "incoming", "[mock] ")
+    shows(speaker, "play-state", "Mock voice: silence.")
+    shows(speaker, "cost", "Nothing was charged.")
+    return "banner, texts, avatar, voice and cost all say mock"
+
+
+def check_same_origin_only(b):
+    app = b.app()
+    page = b.page(app, "deaf")
+    sign(page)
+    page.click("btn-approve")
+    page.until(START_ENABLED, "not finished")
+    others = [r["url"] for r in page.requests() if not r["url"].startswith((app.address + "/", "data:", "blob:"))]
+    expect(not others, "requests went to %s" % others)
+    return "the page talks only to its own server"
+
+
+CHECKS = [(name[6:], fn) for name, fn in list(globals().items()) if name.startswith("check_")]
+
+
+def run_check(dev_port, name, fn):
+    bench = Bench(dev_port)
+    started = time.monotonic()
+    try:
+        ok, detail = True, fn(bench)
+    except CheckFailed as err:
+        ok, detail = False, str(err)
+    except Exception as err:
+        ok, detail = False, "check crashed: %s: %s" % (type(err).__name__, err)
+    finally:
+        bench.close()
+    return name, ok, "%s (%.0f s)" % (detail, time.monotonic() - started)
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--only", help="run checks whose name contains this")
+    parser.add_argument("--jobs", type=int, default=5)
+    args = parser.parse_args()
+    path = stage4.find_browser()
+    if not path:
+        print("no Chrome or Edge found (set KOEHASHI_BROWSER)")
+        return 2
+    checks = [c for c in CHECKS if not args.only or args.only in c[0]]
+    profile = tempfile.mkdtemp(prefix="stage8-browser-")
+    proc, dev_port = stage6.start_browser(path, profile)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+            results = list(pool.map(lambda c: run_check(dev_port, *c), checks))
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        shutil.rmtree(profile, ignore_errors=True)
+    for name, ok, detail in results:
+        print("%s %s - %s" % ("PASS" if ok else "FAIL", name, detail))
+    passed = sum(ok for _n, ok, _d in results)
+    print("RESULT: %d/%d checks passed" % (passed, len(results)))
+    return 0 if results and passed == len(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
