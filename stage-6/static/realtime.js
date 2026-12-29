@@ -57,14 +57,17 @@ function gathered(pc) {
 }
 
 export class RealtimeCall {
-  // callbacks: onCamera(stream), onRetry(attempt, attempts), onEvent(event), onClosed(CallError)
-  constructor({ callsUrl, callFetch, onCamera, onRetry, onEvent, onClosed }) {
+  // callbacks: onCamera(stream), onRetry(attempt, attempts), onEvent(event), onClosed(CallError),
+  // onAvatar(stream), onHttp(step, status or 0 when there was no answer)
+  constructor({ callsUrl, callFetch, onCamera, onRetry, onEvent, onClosed, onAvatar, onHttp }) {
     this.callsUrl = callsUrl;
     this.callFetch = callFetch || ((url, init) => window.fetch(url, init));
     this.onCamera = onCamera;
     this.onRetry = onRetry;
     this.onEvent = onEvent;
     this.onClosed = onClosed;
+    this.onAvatar = onAvatar;
+    this.onHttp = onHttp;
     this.closed = false;
     this.stream = null;
     this.pc = null;
@@ -109,6 +112,10 @@ export class RealtimeCall {
     this.channel.onmessage = (message) => this.#receive(message.data);
     this.channel.onclose = () => this.#lost();
     pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') this.#lost(); };
+    // The avatar comes back on the video section, when the session has one.
+    pc.ontrack = ({ track }) => {
+      if (track.kind === 'video' && !this.closed) this.onAvatar(new MediaStream([track]));
+    };
     // The server reads the first media section as audio and the second as
     // video. No microphone is used, so the audio section carries nothing.
     pc.addTransceiver('audio');
@@ -130,8 +137,10 @@ export class RealtimeCall {
     let body;
     try {
       res = await window.fetch('/realtime/session', { method: 'POST' });
+      this.onHttp('session_request', res.status);
       body = await res.json();
     } catch (err) {
+      if (!res) this.onHttp('session_request', 0);
       throw new CallError('server_unreachable', 'This app\'s server did not answer.');
     }
     if (!res.ok) {
@@ -151,8 +160,10 @@ export class RealtimeCall {
           body: sdp,
         });
       } catch (err) {
+        this.onHttp('call', 0);
         throw new CallError('call_unreachable', 'Sign-Speak could not be reached.');
       }
+      this.onHttp('call', res.status);
       if (res.status === 201) {
         this.#setCallUrl(res.headers.get('Location'));
         return res.text();
@@ -192,11 +203,12 @@ export class RealtimeCall {
     this.onEvent(event);
   }
 
-  // Returns false when the event could not be sent.
-  send(type) {
-    if (this.closed || !this.channel || this.channel.readyState !== 'open') return false;
-    this.channel.send(JSON.stringify({ type, event_id: crypto.randomUUID() }));
-    return true;
+  // Returns the event's id, or null when it could not be sent.
+  send(type, fields = {}) {
+    if (this.closed || !this.channel || this.channel.readyState !== 'open') return null;
+    const id = crypto.randomUUID();
+    this.channel.send(JSON.stringify({ ...fields, type, event_id: id }));
+    return id;
   }
 
   #lost(err = new CallError('connection_lost', 'The live connection was lost.')) {
@@ -215,10 +227,12 @@ export class RealtimeCall {
     this.callUrl = null;
     try {
       // keepalive lets this finish when the page is being closed.
-      await this.callFetch(url, {
+      const res = await this.callFetch(url, {
         method: 'DELETE', headers: { Authorization: `Bearer ${this.secret}` }, keepalive: true,
       });
+      this.onHttp('hang_up', res.status);
     } catch (err) {
+      this.onHttp('hang_up', 0);
       // Closing the peer connection below also ends the session.
     }
   }

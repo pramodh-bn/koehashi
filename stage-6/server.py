@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,6 +27,7 @@ STATIC_FILES = {
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/conversation.js": ("conversation.js", "text/javascript; charset=utf-8"),
+    "/evidence.js": ("evidence.js", "text/javascript; charset=utf-8"),
     "/realtime.js": ("realtime.js", "text/javascript; charset=utf-8"),
     "/mock_peer.js": ("mock_peer.js", "text/javascript; charset=utf-8"),
 }
@@ -42,6 +44,10 @@ class Settings:
         self.model = environ.get("KOEHASHI_REALTIME_MODEL") or signspeak.DEFAULT_MODEL
         if self.model not in signspeak.MODELS:
             raise ValueError("KOEHASHI_REALTIME_MODEL must be one of: " + ", ".join(signspeak.MODELS))
+        avatar = environ.get("KOEHASHI_AVATAR") or "on"
+        if avatar not in ("on", "off"):
+            raise ValueError("KOEHASHI_AVATAR must be 'on' or 'off'")
+        self.avatar = avatar == "on"
         self.base_url = signspeak.check_base_url(environ.get("SIGN_SPEAK_BASE_URL"))
         # Defaults keep one server run within 10 live minutes (5 x 120 s).
         self.max_sessions = int(environ.get("KOEHASHI_MAX_LIVE_SESSIONS") or "5")
@@ -51,14 +57,14 @@ class Settings:
         if urllib.parse.urlsplit(self.stage5_url).scheme not in ("http", "https"):
             raise ValueError("KOEHASHI_STAGE5_URL must be an http(s) address")
         if self.mode == "mock":
-            self.minter = signspeak.MockMinter(self.model)
+            self.minter = signspeak.MockMinter(self.model, self.avatar)
         else:
             # A key saved in the Windows User environment is only ever sent to
             # the official API, never to a test stub.
             allow_user_env = (self.base_url == signspeak.OFFICIAL_BASE_URL
                               and environ.get("KOEHASHI_KEY_SOURCE") != "process")
             key = signspeak.load_api_key(environ, user_env_reader, allow_user_env)
-            self.minter = signspeak.LiveMinter(key, self.base_url, self.model)
+            self.minter = signspeak.LiveMinter(key, self.base_url, self.model, avatar=self.avatar)
 
     @property
     def calls_url(self):
@@ -69,6 +75,7 @@ class Settings:
         return {"mode": self.mode,
                 "configured": self.minter.configured,
                 "model": self.model,
+                "avatar": self.avatar,
                 "calls_url": self.calls_url,
                 "max_session_seconds": self.max_session_seconds,
                 "max_utterance_seconds": self.max_utterance_seconds,
@@ -79,7 +86,8 @@ class Service:
     def __init__(self, settings):
         self.settings = settings
         self._lock = threading.Lock()
-        self._live_sessions = 0
+        self._live_sessions = 0  # includes requests still being answered
+        self._issued = 0
 
     def open_session(self):
         """(http status, body). Counts live sessions so spend stays bounded."""
@@ -92,7 +100,13 @@ class Service:
                         "This server has reached its limit of live sessions. Restart it to allow more.")
                 self._live_sessions += 1
         try:
-            return 200, self.settings.minter.mint()
+            body = self.settings.minter.mint()
+            if live:
+                with self._lock:
+                    self._issued += 1
+                    log("%s live session %d of at most %d authorized"
+                        % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), self._issued, self.settings.max_sessions))
+            return 200, body
         except signspeak.SignSpeakError as err:
             if live:
                 with self._lock:

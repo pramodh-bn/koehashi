@@ -65,7 +65,15 @@
         <div class="incoming">
           <h3>Reply from the hearing person</h3>
           <p id="reply-latest" class="large" aria-live="polite">No reply yet.</p>
-          <p class="meta">Shown as text. This version does not have a signing avatar.</p>
+          <div id="avatar-box" hidden>
+            <video id="avatar-view" class="avatar-view" autoplay playsinline muted aria-label="Computer-generated signing avatar" aria-describedby="avatar-label"></video>
+            <p id="avatar-label" class="meta"></p>
+          </div>
+          <p id="avatar-state" role="status" aria-live="polite"></p>
+          <div class="controls" id="avatar-controls" hidden>
+            <button type="button" id="btn-avatar-again" disabled>Sign it again</button>
+            <button type="button" id="btn-avatar-stop" disabled>Stop the avatar</button>
+          </div>
         </div>
       </section>
 
@@ -82,7 +90,9 @@
 
         <form id="reply-form">
           <label for="reply-text">Your reply:</label>
-          <textarea id="reply-text" rows="3" maxlength="1000"></textarea>
+          <textarea id="reply-text" rows="3" aria-describedby="reply-note reply-problem"></textarea>
+          <p id="reply-problem" class="problem" role="alert" hidden></p>
+          <p id="reply-note" class="meta"></p>
           <div class="controls"><button type="submit" id="btn-reply" class="primary">Send reply</button></div>
         </form>
 
@@ -97,9 +107,20 @@
       It plays prerecorded clips with supplied captions and does no recognition. It runs as a separate program.
     </p>
 
+    <section class="card" aria-labelledby="save-title">
+      <h2 id="save-title">Keep a record</h2>
+      <p>The record of this conversation exists only in this page and is lost when you reload or close it. Save it as a
+        file on this computer to keep it. The file has the recognized and approved text, replies, times, errors and
+        seconds used. It has no video, keys or session credentials.</p>
+      <div class="controls">
+        <button type="button" id="btn-save" disabled>Save session record</button>
+        <span id="save-state" class="meta" role="status" aria-live="polite"></span>
+      </div>
+    </section>
+
     <details>
       <summary>Session record (for testing)</summary>
-      <p class="meta">Kept in this page only and lost on reload. Recognition seconds used, as reported by Sign-Speak:
+      <p class="meta">Kept in this page only and lost on reload. Seconds used in this session, as reported by Sign-Speak:
         <span id="usage">none yet</span></p>
       <pre id="session-record" tabindex="0" aria-label="Session record">[]</pre>
     </details>

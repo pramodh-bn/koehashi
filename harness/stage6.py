@@ -178,10 +178,12 @@ class Bench:
     def __init__(self, dev_port):
         self.dev_port = dev_port
         self.cleanup = []
+        self.apps = []
 
     def app(self, environ=None):
         app = kit.App(environ or {})
         self.cleanup.append(app.close)
+        self.apps.append(app)
         return app
 
     def page(self, app, **kwargs):
@@ -443,16 +445,200 @@ def check_second_tab(b):
 
 
 def check_reply_and_usage(b):
-    page = b.mock()
+    page = b.page(b.app({"KOEHASHI_AVATAR": "off"}))
     page.connect()
     page.emit({"type": "usage.update", "usage": {"input_seconds": 3.333}})
     page.until("document.getElementById('usage').textContent === '3.333'", "usage not shown")
     page.set_text("reply-text", "<b>See you at noon</b>")
     page.click("btn-reply")
     page.until("document.getElementById('reply-latest').textContent === '<b>See you at noon</b>'", "reply not shown")
-    expect("does not have a signing avatar" in page.js("document.body.textContent"), "the text fallback is not labelled")
+    expect("avatar is turned off" in page.text("avatar-state"), "the text fallback is not labelled")
+    expect(not page.visible("avatar-box") and not page.visible("btn-avatar-stop"), "avatar shown although it is off")
     expect(page.js("koehashiMock.received.length") == 0 and page.js("probe.spoken") == [], "the reply was sent elsewhere")
-    return "reply reaches the Deaf person as labelled text; usage shown"
+    return "with the avatar off, the reply reaches the Deaf person as labelled text only; usage shown"
+
+
+def reply(page, text):
+    page.set_text("reply-text", text)
+    page.click("btn-reply")
+
+
+def avatar_says(page, words):
+    page.until("document.getElementById('avatar-state').textContent.includes(%s)" % json.dumps(words),
+               "avatar status is not '%s' but '%s'" % (words, page.text("avatar-state")))
+
+
+def avatar_events(page, count):
+    """slg events the other side received, once `count` have arrived."""
+    page.until("koehashiMock.received.filter(e => e.type.startsWith('slg.')).length >= %d" % count,
+               "fewer than %d avatar events" % count)
+    return page.js("koehashiMock.received.filter(e => e.type.startsWith('slg.'))")
+
+
+def check_avatar_signs_reply(b):
+    page = b.mock()
+    reply(page, "Too early")
+    page.connect(admit=False)
+    reply(page, "Still waiting")
+    page.emit({"type": "session.admitted"})
+    page.until("!document.getElementById('btn-start').disabled", "not ready")
+    time.sleep(0.3)
+    expect(page.received("slg.render") == 0, "a reply from before the session was ready went to the avatar")
+    page.until("document.getElementById('avatar-view').videoWidth > 0", "the avatar picture does not arrive")
+    expect(page.visible("avatar-box") and page.text("avatar-label").startswith("MOCK avatar"), "mock avatar not labelled")
+    avatar_says(page, "ready")
+    page.sign("DEAF PERSON TEXT")
+    page.click("btn-approve")
+    reply(page, "   ")
+    reply(page, "  See you at noon. Bring tea.  ")
+    events = avatar_events(page, 1)
+    expect([(e["type"], e["text"], sorted(e)) for e in events] ==
+           [("slg.render", "See you at noon. Bring tea.", ["event_id", "text", "type"])], "sent: %s" % events)
+    expect(page.text("reply-latest") == "See you at noon. Bring tea.", "the reply text is not shown")
+    avatar_says(page, "not started yet")
+    page.emit({"type": "slg.render.started", "item_id": "a", "text": "See you at noon."})
+    avatar_says(page, "is signing: “See you at noon.”")
+    page.emit({"type": "slg.render.started", "item_id": "b", "text": "Bring tea."},
+              {"type": "slg.render.done", "item_id": "a", "status": "completed"})
+    avatar_says(page, "is signing: “Bring tea.”")
+    page.emit({"type": "slg.render.done", "item_id": "b", "status": "completed"})
+    avatar_says(page, "finished signing: “Bring tea.”")
+    expect(page.js("document.getElementById('avatar-state').getAttribute('aria-live')") == "polite", "status not announced")
+    return "only the hearing reply is signed, once, whole, and only in a ready session; status follows each sentence"
+
+
+def check_avatar_stop_and_replace(b):
+    page = b.mock()
+    page.connect()
+    expect(page.disabled("btn-avatar-stop") and page.disabled("btn-avatar-again"), "controls on before any reply")
+    reply(page, "First")
+    page.emit({"type": "slg.render.started", "item_id": "a", "text": "First"})
+    avatar_says(page, "signing")
+    reply(page, "Second")
+    events = avatar_events(page, 3)
+    expect([(e["type"], e.get("text")) for e in events] ==
+           [("slg.render", "First"), ("slg.cancel", None), ("slg.render", "Second")], "sent: %s" % events)
+    page.emit({"type": "slg.render.done", "item_id": "a", "status": "canceled"}, {"type": "slg.canceled"},
+              {"type": "slg.render.started", "item_id": "b", "text": "Second"})
+    avatar_says(page, "is signing: “Second”")
+    page.click("btn-avatar-stop")
+    avatar_says(page, "Stopping")
+    page.emit({"type": "slg.render.done", "item_id": "b", "status": "canceled"}, {"type": "slg.canceled"})
+    avatar_says(page, "was stopped")
+    expect(page.text("reply-latest") == "Second" and "First" in page.text("history"), "reply text was lost")
+    page.click("btn-avatar-again")
+    expect(avatar_events(page, 5)[-1]["text"] == "Second", "Sign it again sent something else")
+    ids = [e["event_id"] for e in avatar_events(page, 5)]
+    expect(len(set(ids)) == 5, "event ids repeat")
+    page.click("btn-hangup")
+    page.until("koehashiMock.received.filter(e => e.type === 'slg.cancel').length === 3", "ending did not cancel the avatar")
+    avatar_says(page, "session ended before the avatar finished")
+    expect(not page.visible("avatar-box") and page.disabled("btn-avatar-stop"), "avatar left on after the session")
+    return "a new reply replaces the old one; stop, sign again and End session work; text always kept"
+
+
+def check_avatar_problems(b):
+    page = b.mock()
+    page.connect()
+    reply(page, "x" * 1001)
+    expect("1001" in page.text("reply-problem") and page.visible("reply-problem"), "over-long reply not explained")
+    expect(page.js("document.getElementById('reply-text').value.length") == 1001, "the long reply was changed")
+    expect(page.received("slg.render") == 0 and page.text("reply-latest") == "No reply yet.", "a long reply was sent")
+    reply(page, "Hello")
+    expect(not page.visible("reply-problem"), "old problem still shown")
+    request = avatar_events(page, 1)[0]["event_id"]
+    page.click("btn-start")
+    page.emit({"type": "error", "client_event_id": request, "error": {"code": "invalid_event", "message": "VENDOR"}},
+              {"type": "slr.started"})
+    avatar_says(page, "could not sign")
+    page.until("!document.getElementById('btn-stop').disabled", "an avatar error interrupted signing")
+    time.sleep(0.5)
+    expect(page.received("slg.render") == 1, "the avatar was retried by itself")
+    expect("VENDOR" not in page.js("document.body.textContent"), "vendor text shown")
+    reply(page, "Again")
+    page.emit({"type": "error", "fatal": True, "error": {"code": "insufficient_credits"}})
+    avatar_says(page, "session ended")
+    expect(page.js("document.getElementById('fallback-link').href").endswith("/stage-5"), "no fallback link")
+    return "long replies blocked, not cut; avatar errors leave signing alone and are not retried"
+
+
+def check_no_avatar_video(b):
+    page = b.mock()
+    page.js("""(() => {const d = Object.getOwnPropertyDescriptor(PC.prototype, 'ontrack');
+      Object.defineProperty(PC.prototype, 'ontrack', {configurable: true, get: d.get, set() {}});})()""")
+    page.connect()
+    avatar_says(page, "No avatar video arrived")
+    reply(page, "Hello")
+    time.sleep(0.3)
+    expect(page.received("slg.render") == 0 and page.text("reply-latest") == "Hello", "sent to an avatar nobody can see")
+    return "without avatar video the page says so, shows text and spends nothing on it"
+
+
+def save(page):
+    """Press Save, and return (file name, parsed file) from a real download."""
+    folder = Path(tempfile.mkdtemp(prefix="stage6-save-"))
+    try:
+        page.cdp.call("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(folder)})
+        page.click("btn-save")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            files = list(folder.glob("*.json"))
+            if files and files[0].stat().st_size:
+                raw = files[0].read_text(encoding="utf-8")
+                return files[0].name, json.loads(raw), raw
+            time.sleep(0.05)
+        raise CheckFailed("nothing was downloaded")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def no_secrets(raw):
+    for bad in ("s8k_", "Bearer", "uthorization", "turn:", "stun:", "credential\"", "v=0", "data:", "blob:", kit.FAKE_KEY):
+        expect(bad not in raw, "the saved file contains %r" % bad)
+
+
+def check_save_record(b):
+    page = b.mock()
+    expect(page.disabled("btn-save"), "Save is on with nothing to save")
+    page.connect(admit=False)
+    page.emit({"type": "session.waiting", "queue_position": 1}, {"type": "session.admitted"})
+    page.until("!document.getElementById('btn-start').disabled", "not ready")
+    page.sign("ZZ-FAKE-IRIS-ONLY 42", confidence=0.65)
+    page.set_text("review-draft", "ZZ-EDITED 99")
+    page.click("btn-approve")
+    page.sign("SECOND", item="item_2")
+    page.click("btn-discard")
+    page.emit({"type": "usage.update", "usage": {"input_seconds": 3.333}})
+    reply(page, "Noon")
+    page.sign("THIRD", item="item_3")
+    page.emit({"type": "error", "fatal": True, "error": {"code": "quota_exceeded", "message": "VENDOR"}},)
+    page.until("/quota_exceeded/.test(document.getElementById('error').textContent)", "error not shown")
+    page.requests()
+    before = len(page.requests())
+    name, data, raw = save(page)
+    after = [r["url"] for r in page.requests()[before:] if not r["url"].startswith("blob:")]
+    expect(not after, "saving used the network: %s" % after)
+    expect(re.fullmatch(r"koehashi-mock-session-\d{8}T\d{6}Z\.json", name), "file name: %s" % name)
+    expect((data["schema"], data["version"], data["mode"], data["mock"], data["model"], data["usage_seconds"]) ==
+           ("koehashi-session-record", 1, "mock", True, "iris.5.glance", 3.333), "header: %s" % raw[:400])
+    expect([(r["recognized"], r["approved"], r["status"]) for r in data["records"]] ==
+           [("ZZ-FAKE-IRIS-ONLY 42", "ZZ-EDITED 99", "approved"), ("SECOND", None, "discarded"),
+            ("THIRD", None, "not_decided")], "records: %s" % data["records"])
+    first = data["records"][0]
+    expect(first["relative_score"] == 0.65 and first["segments"] and first["ms_from_stop_to_final_text"] >= 0,
+           "record: %s" % first)
+    expect([(e["code"], e["fatal"], "VENDOR" in e["message"]) for e in data["errors"]] == [("quota_exceeded", True, False)],
+           "errors: %s" % data["errors"])
+    heard = [e["event"] for e in data["events"] if e["from"] == "sign-speak"]
+    expect(heard[:6] == ["session.created", "session.waiting", "session.admitted", "slr.started", "slr.stopped",
+                         "slr.transcript.done"] and heard[-1] == "error", "events: %s" % heard)
+    expect([e["at"] for e in data["events"]] == sorted(e["at"] for e in data["events"]), "events are out of order")
+    expect(data["sessions"][0]["end"] == "quota_exceeded" and data["sessions"][0]["ended_at"], "session: %s" % data["sessions"])
+    expect(data["replies"][0]["text"] == "Noon", "replies: %s" % data["replies"])
+    no_secrets(raw)
+    expect(name in page.text("save-state"), "saving is not confirmed")
+    expect(page.js("document.getElementById('save-state').getAttribute('aria-live')") == "polite", "not announced")
+    return "a real download with raw and approved text, scores, errors, events and times, after a fatal error; no secrets"
 
 
 def check_keyboard_only(b):
@@ -477,7 +663,21 @@ def check_keyboard_only(b):
     tab_to("btn-approve")
     page.key("Enter", 13, "\r")
     page.until("probe.spoken.length === 1", "approval by keyboard failed")
-    for element in ("btn-replay", "reply-text", "btn-reply", "fallback-link"):
+    tab_to("reply-text")
+    page.set_text("reply-text", "One. Two.")
+    tab_to("btn-reply")
+    page.key("Enter", 13, "\r")
+    page.until("!document.getElementById('btn-avatar-stop').disabled", "Stop the avatar is not available")
+    tab_to("btn-avatar-stop")
+    page.key(" ", 32, " ")
+    avatar_says(page, "was stopped")
+    tab_to("btn-avatar-again")
+    page.key("Enter", 13, "\r")
+    avatar_says(page, "finished signing: “Two.”")
+    tab_to("btn-save")
+    page.key(" ", 32, " ")
+    page.until("document.getElementById('save-state').textContent !== ''", "saving by keyboard failed")
+    for element in ("btn-replay", "fallback-link"):
         tab_to(element)
     for element, role in (("status", "status"), ("error", "alert")):
         expect(page.js("document.getElementById('%s').getAttribute('role')" % element) == role, "%s is not announced" % element)
@@ -492,6 +692,9 @@ def check_narrow_screen(b):
     page.sign("W" * 120)
     page.click("btn-approve")
     page.sign("Second", item="i2")
+    reply(page, "V" * 120)
+    page.emit({"type": "slg.render.started", "item_id": "a", "text": "V" * 120})
+    page.until("document.getElementById('avatar-view').videoWidth > 0", "no avatar picture")
     width = page.js("document.documentElement.scrollWidth")
     expect(width <= 360, "page is %d px wide on a 360 px screen" % width)
     return "no sideways scrolling at 360 px, even with a 120-letter word"
@@ -593,6 +796,7 @@ def answer_call(page, stub):
 def live_conversation(b, expose_location):
     stub = CallStub(statuses=(503, 201), expose_location=expose_location)
     page = live_page(b, stub)
+    page.app = b.apps[-1]
     expect("LIVE" in page.text("mode-banner") and "MOCK" not in page.text("mode-banner"), "live mode is not labelled")
     expect("train" in page.text("consent-text"), "the notice does not say how video may be used")
     expect(page.js("typeof window.koehashiMock") == "undefined" and stub.log == [], "mock code or vendor traffic on load")
@@ -616,6 +820,29 @@ def live_conversation(b, expose_location):
         expect(request["url"].startswith(allowed), "unexpected request to %s" % request["url"])
         expect(kit.FAKE_KEY not in json.dumps(request), "the key is in a browser request")
     return page
+
+
+def check_live_record(b):
+    page = live_conversation(b, expose_location=True)
+    config = page.app.settings.minter._session
+    expect(config["modalities"] == ["slr", "slg"], "the avatar was not asked for: %s" % config)
+    expect("AI avatar, not a human interpreter" in page.text("avatar-label"), "the avatar is not labelled")
+    expect("sent to Sign-Speak" in page.text("reply-note"), "the page does not say where replies go")
+    leaving = "!window.dispatchEvent(new Event('beforeunload', {cancelable: true}))"
+    expect(page.js(leaving), "leaving with an unsaved live record gives no warning")
+    page.until("!document.getElementById('btn-save').disabled", "cannot save")
+    name, data, raw = save(page)
+    expect(name.startswith("koehashi-live-session-"), "file name: %s" % name)
+    expect((data["mode"], data["mock"]) == ("live", False), "mode: %s" % raw[:300])
+    http = [(e["event"], e["http_status"]) for e in data["events"] if e["from"] == "http"]
+    expect(http == [("http.session_request", 200), ("http.call", 503), ("http.call", 201), ("http.hang_up", 200)],
+           "statuses: %s" % http)
+    expect([s["opened"] for s in data["sessions"]] == [True] and data["sessions"][0]["end"] == "ended_by_user",
+           "sessions: %s" % data["sessions"])
+    expect(data["records"][0]["recognized"] == "LIVE PATH TEXT", "records: %s" % data["records"])
+    no_secrets(raw)
+    expect(not page.js(leaving), "still warning after saving")
+    return "mock: false, each HTTP status, session times and text saved after the session; no secrets; warns if unsaved"
 
 
 def check_live_path(b):

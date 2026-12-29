@@ -43,6 +43,8 @@ server = load("stage6_server")
 
 FAKE_KEY = "s8k_" + "sk_" + "fake0test0value"
 CLIENT_SECRET = "s8k_cs_" + "stub"
+SESSION = {"modalities": ["slr", "slg"], "slr": {"model": "iris.5.glance"},
+           "slg": {"model": "slg.3.md", "discourse_management": False}}
 
 
 def no_user_env(_name):
@@ -219,7 +221,7 @@ class MintTests(Case):
         self.assertEqual(status, 200)
         self.assertEqual(body, {
             "client_secret": {"value": CLIENT_SECRET + "1", "expires_at": 1796161130},
-            "session": {"modalities": ["slr"], "slr": {"model": "iris.5.glance"}},
+            "session": SESSION,
             "ice_servers": [{"urls": ["stun:stun.example:3478"]},
                             {"urls": ["turn:turn.example:3478"], "username": "u", "credential": "c"}]})
 
@@ -231,7 +233,29 @@ class MintTests(Case):
         self.assertEqual(headers["Authorization"], "Bearer " + FAKE_KEY)
         self.assertNotIn("sign-speak-beta", {h.lower() for h in headers})
         self.assertEqual(body, {"expires_after_seconds": 60,
-                                "session": {"modalities": ["slr"], "slr": {"model": "iris.5.glance"}}})
+                                "session": SESSION})
+
+    def test_avatar_can_be_turned_off(self):
+        stub = self.stub()
+        app = self.live(stub, KOEHASHI_AVATAR="off")
+        plain = {"modalities": ["slr"], "slr": {"model": "iris.5.glance"}}
+        self.assertEqual(app.mint()[1]["session"], plain)
+        self.assertEqual(stub.requests[0][2]["session"], plain)
+        self.assertIs(app.settings.public()["avatar"], False)
+        with self.assertRaises(ValueError):
+            server.Settings({"KOEHASHI_AVATAR": "maybe"}, no_user_env)
+
+    def test_log_counts_authorized_sessions_without_secrets(self):
+        stub = self.stub((401, {}, {}), (201, {}, Stub.secret(1)))
+        app = self.live(stub, KOEHASHI_MAX_LIVE_SESSIONS="2")
+        with redirect_stderr(StringIO()) as log:
+            self.assertEqual([app.mint()[0] for _ in range(4)], [502, 200, 200, 429])
+        counted = [line for line in log.getvalue().splitlines() if "authorized" in line]
+        self.assertEqual(len(counted), 2, log.getvalue())
+        for n, line in enumerate(counted, 1):
+            self.assertRegex(line, r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\S* live session %d of at most 2 authorized$" % n)
+        for secret in (FAKE_KEY, "s8k_", "credential", "Bearer", signspeak.KEY_NAME):
+            self.assertNotIn(secret, log.getvalue())
 
     def test_each_session_gets_its_own_secret(self):
         app = self.live(self.stub())

@@ -24,6 +24,9 @@ button.primary { background: #12344d; color: #fff; }
 button:disabled { background: #e4e9ef; border-color: #aab4c0; color: #5b6673; cursor: not-allowed; }
 :focus-visible { outline: 3px solid #d9730d; outline-offset: 2px; }
 .self-view { display: block; width: 100%; max-height: 20rem; background: #10181f; border-radius: 0.4rem; transform: scaleX(-1); }
+.avatar-view { display: block; width: 100%; max-height: 24rem; background: #10181f; border-radius: 0.4rem; }
+.problem { color: #6f1414; font-weight: 600; margin: 0.25rem 0; }
+main > section.card { margin-top: 1rem; }
 label { display: block; font-weight: 600; margin-top: 0.75rem; }
 textarea { width: 100%; font: inherit; padding: 0.5rem; border: 2px solid #5b6673; border-radius: 0.4rem; }
 .meta { color: #4a5563; font-size: 0.9rem; margin: 0.25rem 0; }
@@ -31,7 +34,7 @@ textarea { width: 100%; font: inherit; padding: 0.5rem; border: 2px solid #5b667
 .review { border: 2px solid #2a6f97; border-radius: 0.4rem; padding: 0.25rem 0.9rem; }
 blockquote { margin: 0.25rem 0; padding: 0.4rem 0.8rem; border-left: 4px solid #aab4c0; }
 .large { font-size: 1.5rem; line-height: 1.35; margin: 0.25rem 0; }
-.large, blockquote, .interim, .history, pre { overflow-wrap: anywhere; }
+.large, blockquote, .interim, .history, #avatar-state, #save-state, pre { overflow-wrap: anywhere; }
 .history { padding-left: 1.4rem; }
 pre { white-space: pre-wrap; background: #f3f5f8; padding: 0.6rem; max-height: 20rem; overflow: auto; }
 [hidden] { display: none !important; }

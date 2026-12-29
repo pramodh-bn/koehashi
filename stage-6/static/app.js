@@ -1,9 +1,11 @@
 import * as conversation from '/conversation.js';
+import { createEvidence } from '/evidence.js';
 import { CallError, RealtimeCall } from '/realtime.js';
 
 const { PHASES } = conversation;
 const ACK_MS = 8000;
 const FINAL_TEXT_MS = 30000;
+const AVATAR_START_MS = 20000;
 const $ = (id) => document.getElementById(id);
 
 let config = null;
@@ -17,6 +19,15 @@ let stopSentAt = 0;
 let lastApproved = '';
 let voiceState = '';
 const measured = new Map(); // item id -> ms from Stop to final text
+const evidence = createEvidence();
+let recorder = null; // evidence entries for the latest session
+let savedVersion = 0;
+let avatarStream = null;
+let avatarTimer = null;
+
+// The avatar can sign only in an admitted session that sends its video.
+const avatarReady = () => !!call && !!avatarStream && conversation.inSession(state)
+  && state.phase !== PHASES.WAITING;
 
 // ---------------------------------------------------------------- view
 
@@ -43,6 +54,36 @@ function statusText() {
   return STATUS[state.phase];
 }
 
+function avatarText() {
+  const { status, text } = state.avatar;
+  const quoted = text ? `: “${text}”` : '.';
+  switch (status) {
+    case 'sent': return 'Reply sent to the avatar. It has not started yet.';
+    case 'late': return 'The avatar has not started. Please read the text.';
+    case 'signing': return `The avatar is signing${quoted}`;
+    case 'signed': return `The avatar finished signing${quoted}`;
+    case 'stopping': return 'Stopping the avatar…';
+    case 'stopped': return 'The avatar was stopped. The full reply is shown as text.';
+    case 'failed': return 'The avatar could not sign this reply. Please read the text.';
+    case 'ended': return 'The session ended before the avatar finished. The full reply is shown as text.';
+    default:
+  }
+  if (!config || !config.avatar) return 'Replies are shown as text. The signing avatar is turned off.';
+  if (avatarReady()) return 'The avatar is ready to sign the next reply.';
+  if (call && conversation.inSession(state) && state.phase !== PHASES.WAITING) {
+    return 'No avatar video arrived in this session. Replies are shown as text.';
+  }
+  return 'Replies are shown as text. The avatar can sign them only while a session is open.';
+}
+
+function renderAvatar() {
+  $('avatar-box').hidden = !avatarStream;
+  $('avatar-controls').hidden = !config || !config.avatar;
+  setText('avatar-state', avatarText());
+  $('btn-avatar-stop').disabled = !avatarReady() || !conversation.avatarMayContinue(state) || state.avatar.status === 'stopping';
+  $('btn-avatar-again').disabled = !avatarReady() || conversation.avatarBusy(state) || !state.replies.length;
+}
+
 function renderHistory() {
   const items = [];
   state.records.forEach((r) => {
@@ -50,7 +91,7 @@ function renderHistory() {
     const changed = r.approved !== r.raw.trim();
     items.push(`Deaf person: ${r.approved}${changed ? ' (corrected by the signer)' : ''}`);
   });
-  state.replies.forEach((r) => items.push(`Hearing person: ${r}`));
+  state.replies.forEach((r) => items.push(`Hearing person: ${r.text}`));
   return items;
 }
 
@@ -84,7 +125,9 @@ function render() {
   setText('approved-latest', lastApproved || 'Nothing yet.');
   $('btn-replay').disabled = !lastApproved;
   setText('voice-state', voiceState);
-  setText('reply-latest', state.replies.at(-1) || 'No reply yet.');
+  setText('reply-latest', state.replies.length ? state.replies.at(-1).text : 'No reply yet.');
+  renderAvatar();
+  $('btn-save').disabled = evidence.version === 0;
   setText('usage', state.usageSeconds === null ? 'none yet' : String(state.usageSeconds));
 
   const history = renderHistory();
@@ -116,8 +159,11 @@ const NEXT_FOCUS = {
   [PHASES.REVIEW]: 'review-draft',
 };
 
-function update(next) {
+function update(next, reason) {
   const before = state.phase;
+  if (next.avatar !== state.avatar) armAvatarTimer(next.avatar.status);
+  if (next.records !== state.records || next.replies !== state.replies || next.review !== state.review) evidence.changed();
+  if (recorder && next.error && next.error !== state.error) recorder.error(next.error, reason);
   state = next;
   if (state.phase !== before) armStepTimer();
   const active = document.activeElement;
@@ -141,6 +187,11 @@ function armStepTimer() {
   }
 }
 
+function armAvatarTimer(status) {
+  clearTimeout(avatarTimer);
+  if (status === 'sent') avatarTimer = setTimeout(() => update(conversation.avatarLate(state)), AVATAR_START_MS);
+}
+
 // One session at a time in this browser, across tabs.
 function takeLock() {
   if (!navigator.locks) return Promise.resolve(true);
@@ -152,8 +203,19 @@ function takeLock() {
   });
 }
 
-function closeCall() {
+// Every event the page sends goes through here, so the record is complete.
+function send(type, fields) {
+  const id = call ? call.send(type, fields) : null;
+  if (id) recorder.sent(type, id);
+  return id;
+}
+
+function closeCall(reason) {
   const closing = call;
+  if (closing && conversation.avatarMayContinue(state)) send('slg.cancel');
+  if (closing) recorder.close(reason);
+  avatarStream = null;
+  $('avatar-view').srcObject = null;
   call = null;
   sessionEndsAt = 0;
   $('self-view').srcObject = null;
@@ -163,6 +225,8 @@ function closeCall() {
 
 async function connect() {
   if (call || state.phase !== PHASES.IDLE) return;
+  const record = evidence.open();
+  recorder = record;
   const opening = new RealtimeCall({
     callsUrl: config.calls_url,
     callFetch: mock && mock.fetch,
@@ -170,20 +234,28 @@ async function connect() {
     onRetry: (attempt, attempts) => {
       if (call === opening) setText('status', `Sign-Speak is busy. Trying again (${attempt} of ${attempts})…`);
     },
+    onAvatar: (stream) => {
+      if (call !== opening || !config.avatar) return;
+      avatarStream = stream;
+      $('avatar-view').srcObject = stream;
+      render();
+    },
+    onHttp: record.http,
     onEvent: (event) => {
       if (call !== opening) return;
+      record.received(event);
       if (event.type === 'slr.transcript.done' && stopSentAt) {
         measured.set(event.item_id, Math.round(performance.now() - stopSentAt));
         stopSentAt = 0;
       }
       const next = conversation.onServerEvent(state, event);
       const ended = event.type === 'session.ended' || (event.type === 'error' && event.fatal === true);
-      if (ended) closeCall();
-      update(next);
+      if (ended) closeCall(event.reason || (event.error && event.error.code));
+      update(next, event.reason);
     },
     onClosed: (err) => {
       if (call !== opening) return;
-      closeCall();
+      closeCall(err.code);
       update(conversation.sessionClosed(state, { code: err.code, message: err.message, fatal: true }));
     },
   });
@@ -198,7 +270,7 @@ async function connect() {
     if (call === opening) sessionEndsAt = Date.now() + config.max_session_seconds * 1000;
   } catch (err) {
     if (call !== opening) return;
-    closeCall();
+    closeCall(err.code || 'call_failed');
     update(conversation.sessionClosed(state, {
       code: err.code || 'call_failed', message: err.message, fatal: true,
     }));
@@ -206,18 +278,18 @@ async function connect() {
 }
 
 function hangUp(error) {
-  closeCall();
+  closeCall(error ? error.code : 'ended_by_user');
   update(conversation.sessionClosed({ ...state, error: null }, error));
 }
 
 function startSigning() {
   if (!conversation.canSign(state) || !call) return;
-  if (call.send('slr.start')) update(conversation.startSigning(state));
+  if (send('slr.start')) update(conversation.startSigning(state));
 }
 
 function stopSigning() {
   if (state.phase !== PHASES.SIGNING || !call) return;
-  if (call.send('slr.stop')) {
+  if (send('slr.stop')) {
     stopSentAt = performance.now();
     update(conversation.stopSigning(state));
   }
@@ -262,6 +334,53 @@ function approve() {
   update(next);
 }
 
+// -------------------------------------------------------------- avatar
+
+// The newest reply replaces the one being signed; the older text stays in the
+// conversation list.
+function askForSigning(message) {
+  if (!avatarReady()) return null;
+  if (conversation.avatarMayContinue(state)) send('slg.cancel');
+  return send('slg.render', { text: message });
+}
+
+function sendReply() {
+  const message = $('reply-text').value.trim();
+  const tooLong = message.length > conversation.MAX_REPLY;
+  $('reply-problem').hidden = !tooLong;
+  setText('reply-problem', tooLong
+    ? `This reply has ${message.length} characters. The limit is ${conversation.MAX_REPLY}. Nothing was sent.` : '');
+  if (!message || tooLong) return;
+  $('reply-text').value = '';
+  update(conversation.reply(state, message, askForSigning(message)));
+}
+
+function signAgain() {
+  if (!state.replies.length) return;
+  const { text } = state.replies.at(-1);
+  const id = askForSigning(text);
+  if (id) update(conversation.askAvatar(state, id, text));
+}
+
+function stopAvatar() {
+  if (avatarReady() && conversation.avatarMayContinue(state) && send('slg.cancel')) update(conversation.stopAvatar(state));
+}
+
+// -------------------------------------------------------------- record
+
+function saveRecord() {
+  const version = evidence.version;
+  const data = JSON.stringify(evidence.build({ config, state, measured }), null, 2);
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, 'Z');
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+  link.download = `koehashi-${config.mode}-session-${stamp}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  savedVersion = version;
+  setText('save-state', `Record sent to your downloads as ${link.download}.`);
+}
+
 // --------------------------------------------------------------- start
 
 $('btn-connect').addEventListener('click', connect);
@@ -278,9 +397,14 @@ $('btn-replay').addEventListener('click', () => { say(lastApproved); render(); }
 $('review-draft').addEventListener('input', (e) => update(conversation.edit(state, e.target.value)));
 $('reply-form').addEventListener('submit', (e) => {
   e.preventDefault();
-  const next = conversation.reply(state, $('reply-text').value);
-  if (next !== state) $('reply-text').value = '';
-  update(next);
+  sendReply();
+});
+$('btn-avatar-again').addEventListener('click', signAgain);
+$('btn-avatar-stop').addEventListener('click', stopAvatar);
+$('btn-save').addEventListener('click', saveRecord);
+// A live record cannot be repeated for free, so ask before it is lost.
+window.addEventListener('beforeunload', (e) => {
+  if (config && config.mode === 'live' && evidence.version !== savedVersion) e.preventDefault();
 });
 window.addEventListener('pagehide', () => { if (call) hangUp(null); });
 setInterval(tick, 500);
@@ -291,12 +415,15 @@ function showMode() {
     banner.className = 'banner mock';
     banner.textContent = 'MOCK MODE — not live recognition. The text is a fixed sample and your signing is not read.';
     $('consent-text').textContent = 'Mock mode: your camera is shown on this page only. No video leaves this computer.';
+    setText('avatar-label', 'MOCK avatar: a moving test picture, not signing.');
   } else if (config.configured) {
     banner.className = 'banner live';
     banner.textContent = `LIVE — text comes from Sign-Speak IRIS 5 (${config.model}). It can be wrong, so the signer checks it first.`;
     $('consent-text').textContent = 'While the session is open, your camera video goes to Sign-Speak, a '
       + 'company outside this app, to be turned into English. Its terms let it keep content and use it to train '
       + 'its AI models. Only continue if you agree and everyone in view agrees.';
+    setText('avatar-label', 'Sign-Speak’s AI avatar, not a human interpreter. It can make mistakes; the typed reply is above.');
+    if (config.avatar) setText('reply-note', 'While a session is open, your reply is also sent to Sign-Speak to be signed.');
   } else {
     banner.className = 'banner off';
     banner.textContent = 'Live recognition is not configured on this server. The camera stays off.';
@@ -309,7 +436,7 @@ async function init() {
   try {
     config = await (await fetch('/realtime/config')).json();
     if (config.mode === 'mock') {
-      mock = (await import('/mock_peer.js')).createMockSignSpeak();
+      mock = (await import('/mock_peer.js')).createMockSignSpeak({ avatar: config.avatar });
       window.koehashiMock = mock; // lets offline tests send their own events
     }
     showMode();

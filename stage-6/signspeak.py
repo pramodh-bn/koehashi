@@ -22,6 +22,7 @@ OFFICIAL_BASE_URL = "https://api.sign-speak.com/v1"
 KEY_NAME = "SIGN_SPEAK" + "_API_KEY"
 MODELS = ("iris.5.glimpse", "iris.5.glance", "iris.5.view", "iris.5.gaze")
 DEFAULT_MODEL = "iris.5.glance"
+AVATAR_MODEL = "slg.3.md"  # real-time calls take slg.3 models only
 CLIENT_SECRET_TTL_SECONDS = 60
 RETRYABLE_STATUS = (429, 500, 503)
 MAX_ATTEMPTS = 3
@@ -156,18 +157,24 @@ def _clean_ice_servers(servers):
     return clean
 
 
-def session_config(model):
-    return {"modalities": ["slr"], "slr": {"model": model}}
+def session_config(model, avatar=False):
+    config = {"modalities": ["slr"], "slr": {"model": model}}
+    if avatar:
+        config["modalities"].append("slg")
+        # By default the avatar may shorten long text. The hearing person's
+        # words must reach the Deaf person whole.
+        config["slg"] = {"model": AVATAR_MODEL, "discourse_management": False}
+    return config
 
 
 class LiveMinter:
     """Mints one client secret per call. Holds the key, exposes nothing of it."""
 
     def __init__(self, api_key, base_url=OFFICIAL_BASE_URL, model=DEFAULT_MODEL,
-                 post=_http_post, sleep=time.sleep, timeout=15):
+                 post=_http_post, sleep=time.sleep, timeout=15, avatar=False):
         self._api_key = api_key
         self._url = base_url + "/realtime/client_secrets"
-        self._model = model
+        self._session = session_config(model, avatar)
         self._post = post
         self._sleep = sleep
         self._timeout = timeout
@@ -183,7 +190,7 @@ class LiveMinter:
                    "Content-Type": "application/json",
                    "User-Agent": "koehashi/1.0"}
         body = json.dumps({"expires_after_seconds": CLIENT_SECRET_TTL_SECONDS,
-                           "session": session_config(self._model)}).encode("utf-8")
+                           "session": self._session}).encode("utf-8")
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
                 status, reply_headers, raw = self._post(self._url, headers, body, self._timeout)
@@ -213,7 +220,7 @@ class LiveMinter:
                 or not isinstance(expires_at, (int, float))):
             raise SignSpeakError("bad_vendor_response")
         return {"client_secret": {"value": value, "expires_at": expires_at},
-                "session": session_config(self._model),
+                "session": self._session,
                 "ice_servers": _clean_ice_servers(data.get("ice_servers"))}
 
 
@@ -222,11 +229,11 @@ class MockMinter:
 
     configured = True
 
-    def __init__(self, model=DEFAULT_MODEL):
-        self._model = model
+    def __init__(self, model=DEFAULT_MODEL, avatar=False):
+        self._session = session_config(model, avatar)
 
     def mint(self):
         return {"client_secret": {"value": "s8k_cs_mock_" + uuid.uuid4().hex,
                                   "expires_at": int(time.time()) + CLIENT_SECRET_TTL_SECONDS},
-                "session": session_config(self._model),
+                "session": self._session,
                 "ice_servers": []}

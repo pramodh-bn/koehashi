@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as c from '../stage-6/static/conversation.js';
+import { createEvidence } from '../stage-6/static/evidence.js';
 
 const on = (state, ...events) => events.reduce(c.onServerEvent, state);
 const ready = () => on(c.connect(c.initialState()), { type: 'session.created' }, { type: 'session.admitted' });
@@ -112,4 +113,79 @@ test('unknown, malformed and odd events are harmless', () => {
   }
   assert.equal(on(s, { type: 'error' }).error.code, 'unknown_error');
   assert.equal(on(s, { type: 'usage.update', usage: { input_seconds: 3.333 } }).usageSeconds, 3.333);
+});
+
+const asked = () => c.reply(ready(), ' Hello there. ', 'r1');
+const started = (item, text = 'x', extra) => ({ type: 'slg.render.started', item_id: item, text, ...extra });
+const finished = (item, status = 'completed') => ({ type: 'slg.render.done', item_id: item, status });
+
+test('a reply goes to the avatar only when one was asked, and is kept whole', () => {
+  assert.deepEqual(asked().replies, [{ text: 'Hello there.', eventId: 'r1' }]);
+  assert.equal(asked().avatar.status, 'sent');
+  assert.equal(c.reply(ready(), 'Hi').avatar.status, 'idle');
+  for (const bad of ['  ', 'x'.repeat(c.MAX_REPLY + 1)]) {
+    const s = ready();
+    assert.equal(c.reply(s, bad, 'r'), s);
+  }
+});
+
+test('avatar status follows slg events, sentence by sentence', () => {
+  let s = on(asked(), started('a', 'Hello'));
+  assert.deepEqual([s.avatar.status, s.avatar.text], ['signing', 'Hello']);
+  s = on(s, started('b', 'there.'), finished('a'));
+  assert.deepEqual([s.avatar.status, s.avatar.text], ['signing', 'there.'], 'done for a does not end b');
+  s = on(s, finished('b'));
+  assert.equal(s.avatar.status, 'signed');
+  assert.equal(c.avatarMayContinue(s), true);
+  assert.equal(c.avatarMayContinue(on(asked(), started('a', 'Hello there.'), finished('a'))), false);
+});
+
+test('avatar events nobody asked for claim nothing', () => {
+  assert.equal(on(ready(), started('a'), finished('a')).avatar.status, 'idle');
+  assert.equal(on(asked(), started('a', 'x', { client_event_id: 'older' })).avatar.status, 'sent');
+});
+
+test('stopping, and a newer reply replacing an older one', () => {
+  const signingNow = on(asked(), started('a'));
+  assert.equal(on(c.stopAvatar(signingNow), finished('a', 'canceled'), { type: 'slg.canceled' }).avatar.status, 'stopped');
+  assert.equal(on(c.stopAvatar(asked()), { type: 'slg.canceled' }).avatar.status, 'stopped');
+  const s = on(c.reply(signingNow, 'Newer', 'r2'), finished('a', 'canceled'), { type: 'slg.canceled' });
+  assert.equal(s.avatar.status, 'sent', 'the end of the old reply does not end the new one');
+  assert.equal(on(s, started('n')).avatar.status, 'signing');
+});
+
+test('avatar and signing errors do not disturb each other', () => {
+  const error = (id) => ({ type: 'error', client_event_id: id, error: { code: 'invalid_event' } });
+  const both = c.reply(c.stopSigning(signing()), 'Hi', 'r1');
+  let s = on(both, error('r1'));
+  assert.deepEqual([s.avatar.status, s.phase, s.error.fatal], ['failed', 'finishing', false]);
+  s = on(both, error('signing-event'));
+  assert.deepEqual([s.avatar.status, s.phase], ['sent', 'ready']);
+  assert.equal(on(asked(), error(null)).avatar.status, 'failed');
+});
+
+test('the avatar state never outlives the session', () => {
+  const s = on(asked(), started('a'), { type: 'session.ended', reason: 'worker_error' });
+  assert.equal(s.avatar.status, 'ended');
+  assert.equal(c.connect(s).avatar.status, 'idle');
+});
+
+test('the saved record copies listed fields only', () => {
+  let now = 0;
+  const evidence = createEvidence(() => { now += 1000; return now; });
+  const rec = evidence.open();
+  rec.http('call', 201);
+  rec.received({ type: 'session.created', client_secret: 's8k_cs_x', session: { id: 'call_1', ice: 'turn:u' } });
+  rec.received({ type: 's8k_cs_x', item_id: 'has space', reason: 's8k_cs_y', event_id: 'e' });
+  rec.received({ type: 'usage.update', usage: { input_seconds: 3.333 } });
+  rec.sent('slr.start', 'id-1');
+  rec.close('hung_up');
+  rec.http('hang_up', 200);
+  const out = evidence.build({ config: { mode: 'live', model: 'm', avatar: true }, state: c.initialState(), measured: new Map() });
+  assert.deepEqual([out.mock, out.mode, out.usage_seconds, out.sessions[0].opened, out.sessions[0].end],
+    [false, 'live', 3.333, true, 'hung_up']);
+  assert.deepEqual(out.events.map((e) => e.event),
+    ['http.call', 'session.created', 'unreadable', 'usage.update', 'slr.start', 'http.hang_up']);
+  assert.ok(out.events.every((e) => !Number.isNaN(Date.parse(e.at))));
+  assert.doesNotMatch(JSON.stringify(out), /s8k_|turn:|call_1|has space/);
 });

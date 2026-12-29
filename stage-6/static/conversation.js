@@ -4,6 +4,8 @@
 // - Recognized text comes only from slr.transcript.* events.
 // - Nothing reaches the hearing person until the signer approves it.
 // - What IRIS returned and what the signer approved are kept separately.
+// - Only the hearing person's reply is ever given to the avatar, and what the
+//   page says about the avatar comes only from slg.* events.
 
 export const PHASES = {
   IDLE: 'idle', // no session
@@ -28,6 +30,16 @@ const ERROR_TEXT = {
   session_waiting: 'Recognition has not been admitted yet.',
 };
 
+export const MAX_REPLY = 1000;
+
+const NO_AVATAR = { status: 'idle', text: '', itemId: null, eventId: null, asked: '' };
+const AVATAR_BUSY = new Set(['sent', 'late', 'signing', 'stopping']);
+export const avatarBusy = (state) => AVATAR_BUSY.has(state.avatar.status);
+// Sign-Speak signs sentence by sentence and does not say which one is last, so
+// after a sentence that is not the whole reply there may be more to come.
+export const avatarMayContinue = (state) => avatarBusy(state)
+  || (state.avatar.status === 'signed' && state.avatar.text !== state.avatar.asked);
+
 const END_TEXT = {
   hung_up: 'The session was closed.',
   expired: ERROR_TEXT.session_expired,
@@ -44,7 +56,9 @@ export function initialState() {
     interim: '',
     review: null, // { itemId, raw, model, segments, confidence, draft }
     records: [], // finished utterances: { ...review, status, approved }
-    replies: [], // hearing person's replies
+    replies: [], // hearing person's replies: { text, eventId: slg.render id or null }
+    // status: idle, sent, late, signing, signed, stopping, stopped, failed, ended
+    avatar: NO_AVATAR, // text and itemId: the sentence being signed; asked: the whole reply
     usageSeconds: null,
     error: null, // { code, message, fatal }
   };
@@ -68,6 +82,7 @@ function close(state, error) {
     itemId: null,
     interim: '',
     error: error || state.error,
+    avatar: avatarBusy(state) ? { ...NO_AVATAR, status: 'ended' } : state.avatar,
   };
 }
 
@@ -123,6 +138,17 @@ export function onServerEvent(state, event) {
         fatal: event.fatal === true,
       };
       if (error.fatal) return close(state, error);
+      // An avatar problem must not interrupt signing, and the other way round.
+      const waiting = phase === PHASES.ARMING || phase === PHASES.FINISHING;
+      const forAvatar = event.client_event_id
+        ? event.client_event_id === state.avatar.eventId : !waiting;
+      if (forAvatar && avatarBusy(state)) {
+        return {
+          ...state,
+          avatar: { ...NO_AVATAR, status: 'failed' },
+          error: { ...error, message: 'The avatar could not sign the reply. The text is still shown.' },
+        };
+      }
       const interrupted = phase === PHASES.ARMING || phase === PHASES.FINISHING;
       return {
         ...state,
@@ -142,6 +168,23 @@ export function onServerEvent(state, event) {
         fatal: true,
       });
     }
+    case 'slg.render.started':
+      // A long reply is signed one sentence at a time, so this can repeat.
+      if (!['sent', 'late', 'signing', 'signed'].includes(state.avatar.status)) return state;
+      if (event.client_event_id && event.client_event_id !== state.avatar.eventId) return state;
+      return {
+        ...state,
+        avatar: { ...state.avatar, status: 'signing', text: text(event.text), itemId: event.item_id },
+      };
+    case 'slg.render.done': {
+      // A late event for an earlier sentence says nothing about this one.
+      if (!state.avatar.itemId || state.avatar.itemId !== event.item_id) return state;
+      const status = event.status === 'canceled' ? 'stopped' : 'signed';
+      return { ...state, avatar: { ...state.avatar, status, itemId: null } };
+    }
+    case 'slg.canceled':
+      return state.avatar.status === 'stopping'
+        ? { ...state, avatar: { ...state.avatar, status: 'stopped', itemId: null } } : state;
     default:
       return state; // session.created, slr.stopped and anything newer
   }
@@ -150,7 +193,7 @@ export function onServerEvent(state, event) {
 // Actions taken on this page.
 export const connect = (state) =>
   (state.phase === PHASES.IDLE
-    ? { ...state, phase: PHASES.CONNECTING, error: null, usageSeconds: null } : state);
+    ? { ...state, phase: PHASES.CONNECTING, error: null, usageSeconds: null, avatar: NO_AVATAR } : state);
 
 export const startSigning = (state) =>
   (canSign(state)
@@ -179,8 +222,22 @@ export const approve = (state, sessionOpen) =>
 export const discard = (state, sessionOpen) =>
   (state.phase === PHASES.REVIEW ? finishReview(state, 'discarded', null, sessionOpen) : state);
 
-export const reply = (state, message) =>
-  (message.trim() ? { ...state, replies: [...state.replies, message.trim()] } : state);
+// eventId: the slg.render event that carried this text, or null if none did.
+export const askAvatar = (state, eventId, asked) =>
+  ({ ...state, avatar: { ...NO_AVATAR, status: 'sent', eventId, asked } });
+
+export function reply(state, message, eventId = null) {
+  const words = message.trim();
+  if (!words || words.length > MAX_REPLY) return state;
+  const next = { ...state, replies: [...state.replies, { text: words, eventId }] };
+  return eventId ? askAvatar(next, eventId, words) : next;
+}
+
+export const stopAvatar = (state) =>
+  (avatarMayContinue(state) ? { ...state, avatar: { ...state.avatar, status: 'stopping' } } : state);
+
+export const avatarLate = (state) =>
+  (state.avatar.status === 'sent' ? { ...state, avatar: { ...state.avatar, status: 'late' } } : state);
 
 // A step took too long: give up on that step but keep the session.
 export const stepTimedOut = (state, code, message) =>
