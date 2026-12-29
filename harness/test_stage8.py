@@ -346,16 +346,25 @@ class FailureTests(Case):
                 self.assertEqual([h["error"]["code"] for h in turn["hops"] if h["error"]], [code])
                 self.assert_nothing_left(stub, app)
 
-    def test_too_long_by_the_vendors_measure_stops_before_the_paid_step(self):
-        stub = self.stub()
-        real = stub._file
-        stub._file = lambda method, file_id: ((200, dict(real(method, file_id)[1], duration_sec=99)) if method == "GET"
-                                              else real(method, file_id))
-        app = self.app(stub)
-        app.sign()
-        self.assertEqual(app.state()["turns"][0]["error"]["code"], "recording_too_long")
-        self.assertEqual(stub.sent(*CREATE["recognition"]), [])
-        self.assert_nothing_left(stub, app)
+    def test_a_file_sign_speak_rejects_or_measures_too_long_stops_before_the_paid_step(self):
+        for change, code in (({"duration_sec": 99}, "recording_too_long"),
+                             ({"status": "rejected", "error": {"code": "unsupported_media", "message": "vendor words"}},
+                              "unsupported_media")):
+            for side, name in (("speaker", "transcription"), ("deaf", "recognition")):
+                with self.subTest(code=code, side=side):
+                    stub = self.stub()
+                    real = stub._file
+
+                    def changed(method, file_id):
+                        status, data = real(method, file_id)
+                        return (status, dict(data, **change)) if method == "GET" else (status, data)
+                    stub._file = changed
+                    app = self.app(stub)
+                    app.record_turn(side)
+                    self.assertEqual(app.wait("idle")["turns"][0]["error"]["code"], code)
+                    self.assertNotIn("vendor words", app.saved[-1])
+                    self.assertEqual(stub.sent(*CREATE[name]), [])
+                    self.assert_nothing_left(stub, app)
 
     def test_cancel_while_working_cancels_the_job_and_deletes_the_file(self):
         for side, name in (("speaker", "transcription"), ("speaker", "avatar"), ("deaf", "recognition")):
