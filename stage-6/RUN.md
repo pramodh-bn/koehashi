@@ -37,7 +37,11 @@ The record of a conversation exists only in the page until you press **Save sess
 
 It contains what people said, so treat it as private and do not commit it.
 
-In live mode the server also prints one numbered line for each session it authorizes. A session authorized there may still fail to connect; `sessions_opened` in the file counts those that did.
+In live mode the server also prints one numbered line for each session it authorizes. That line does not mean the session connected. To tell what happened, look in the file:
+
+- `opened` in each entry of `sessions` is `true` once Sign-Speak accepts the call request (HTTP 201). The connection can still fail after that, for example with `end` set to `call_failed`.
+- `session.created` in `events`, from `sign-speak`, means the connection worked.
+- `slr.started` in `events`, from `sign-speak`, means recognition started.
 
 ## The signing avatar
 
