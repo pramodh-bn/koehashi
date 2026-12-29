@@ -2,9 +2,27 @@
 
 New for the IRIS 5 Hackathon. One command sends one short signing clip to IRIS 5 and prints exactly the text that comes back.
 
-**Status: three live clips were sent on 2026-12-29.** IRIS 5 returned the claimed meaning for all three, with small differences in wording for one. The relative scores were 0.916 to 0.989, which does not say how correct the text is. Each clip took 17 to 21 seconds. The estimated cost was about $0.03 in total, and all uploads were deleted.
+**Status: six live clips were sent on 2026-12-29, with a mixed result.** Each was sent once. All runs finished, all uploads were deleted, and the estimated cost was about $0.07 in total.
 
-This is weak evidence. The clips appear to be Sign-Speak's own demo videos, because the signer's shirt has its logo, and IRIS 5 may have been trained on similar ones. The claimed meanings come from the file names. The source and license of the clips must be confirmed before they are shown anywhere.
+| Clip | Claimed meaning | IRIS 5 returned | Compared | Relative score |
+| --- | --- | --- | --- | --- |
+| Demo 1 | How are you | How are you? | Right | 0.916 |
+| Demo 2 | I am hungry can you give me food please | I'm hungry. Can you give me some food, please? | Right, other words | 0.969 |
+| Demo 3 | How do I get to the store from here | How do I get to the store from here? | Right | 0.989 |
+| Commons 1 | BOOK. B-O-O-K. My daughter and I read everyday together. BOOK. | Book Every day, my daughter and I read a book. | Mostly right: "together" and the spelled B-O-O-K are missing, and the last 4 seconds gave nothing | 0.985 |
+| Commons 2 | hello | Hello! Hello! | Right, but returned twice | 0.973 |
+| Commons 3 | about | No text | Missed; still billed | None |
+
+- **The three demo clips are weak evidence.** They appear to be Sign-Speak's own demo videos, because the signer's shirt has its logo, and IRIS 5 may have been trained on similar ones.
+- **The three Commons clips show three other signers.** In the one that was missed, the signer's face is mostly out of the picture. Whether that is the reason is unknown.
+- **The relative score does not say how correct or complete the text is.** Commons 1 scored 0.985 with parts missing. That is why the signer must approve the text before anyone relies on it.
+- Six clips do not measure how well IRIS 5 understands signing. The claimed meanings come from file names and descriptions, and nobody fluent has checked the comparison.
+
+Before showing a clip anywhere:
+
+- Demo clips: confirm their source and license first.
+- Commons clips: name the author and license, and say that the clip was converted. They are "ASL BOOK" by Richard Goodrow (CC BY 3.0), "Hello1" by E5SUON (CC BY-SA 3.0) and "About- General sign" by Underresearched (CC BY-SA 3.0), all from Wikimedia Commons.
+- ASL-LEX clips may not be sent or shown without permission. Its website says "The sign reference videos are © ASL-LEX.org."
 
 ## Run it
 
