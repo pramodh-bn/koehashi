@@ -519,5 +519,34 @@ class PageTests(Case):
             proc.wait(timeout=10)
 
 
+class RepositoryTests(unittest.TestCase):
+    def files(self):
+        out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "stage-7"],
+                             cwd=str(ROOT), capture_output=True, text=True, check=True).stdout.split("\n")
+        self.assertIn("stage-7/RUN.md", out)
+        return [ROOT / f for f in out if f]
+
+    def test_no_media_and_no_key_material(self):
+        import stage1
+        for path in self.files():
+            if path == mock_signspeak.CLIP:  # the drawn test card, the only media allowed here
+                self.assertLess(path.stat().st_size, 20000)
+                continue
+            self.assertIn(path.suffix, (".py", ".md"), path)
+            for line in path.read_text(encoding="utf-8").splitlines():
+                self.assertNotIn("s8k_" + "sk_", line, path)
+                if KEY_NAME in line:
+                    allowed, why = stage1.name_mention_allowed(
+                        KEY_NAME, path.relative_to(ROOT).as_posix(), str(path), line)
+                    self.assertTrue(allowed, "%s: %s: %s" % (path, why, line))
+
+    def test_no_accuracy_or_interpreter_claims(self):
+        for path in self.files():
+            if path != mock_signspeak.CLIP:
+                text = path.read_text(encoding="utf-8").lower()
+                for claim in ("bleu", "certified", "% accura", "accuracy of", "instant translation"):
+                    self.assertNotIn(claim, text, path)
+
+
 if __name__ == "__main__":
     unittest.main()

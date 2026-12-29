@@ -34,10 +34,15 @@ python stage-7/roundtrip.py --live
 ```
 
 - One command runs one chain. It never starts again by itself.
-- The key is read from the server-side variable `SIGN_SPEAK_API_KEY`, or from the Windows User environment if the process has none. Set `KOEHASHI_KEY_SOURCE=process` to ignore the Windows one. Without a key, the command stops and sends nothing.
 - `SIGN_SPEAK_BASE_URL` may point to a test stub on this computer. Any other address is refused, and the key saved in Windows is never sent to a stub.
 - At the 2026-12-29 rates, a sentence that takes 5 seconds to say and 10 seconds to sign costs about $0.09. The avatar is most of it.
 - Ctrl+C cancels the running job and deletes the uploaded files.
+
+The key is sent only to Sign-Speak and is never written to the page or the record. The program looks for it in its own environment first and then, on Windows, in the saved User environment variables. Set `KOEHASHI_KEY_SOURCE=process` to ignore the saved one. Without a key, the command stops and sends nothing. The variable is:
+
+```text
+SIGN_SPEAK_API_KEY=
+```
 
 ## What is saved
 
