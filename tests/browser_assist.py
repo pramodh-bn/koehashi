@@ -529,7 +529,7 @@ def check_laptop_screens(b):
         page.click("btn-approve")
         sees("offers", *offers)
         page.click("btn-slot-2")
-        sees("slot", "selected", "btn-confirm")
+        sees("slot", "slot-review", "btn-confirm")
         page.click("btn-confirm")
         sees("receipt", "receipt-new", "btn-again")
         page.click("btn-reset")
