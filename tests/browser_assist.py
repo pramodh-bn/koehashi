@@ -42,15 +42,23 @@ class Page(browser_realtime.Page):
         return super().received(kind) if kind else self.js("[...document.querySelectorAll('#received li')].map((e) => e.textContent)")
 
     def type(self, text, approve=True):
-        self.click("btn-type")
+        self.click("btn-next-type" if self.visible("answer") else "btn-type")
         self.set_text("review-draft", text)
         if approve:
             self.click("btn-approve")
 
+    def sign(self, text, item="item_1", **extra):
+        if self.visible("answer"):
+            self.starts_signing("btn-next-sign")
+        super().sign(text, item, **extra)
+
     def sign_again(self):
-        """This starts the next recording by itself, so wait for it."""
+        self.starts_signing("btn-resign")
+
+    def starts_signing(self, button):
+        """These buttons start the next recording by themselves, so wait for it."""
         starts = self.received("slr.start")
-        self.click("btn-resign")
+        self.click(button)
         self.until("koehashiMock.received.filter((e) => e.type === 'slr.start').length === %d" % (starts + 1), "signing did not start again")
 
     def booking(self, when):
@@ -121,8 +129,8 @@ def check_runs_by_itself_in_mock(b):
     page = b.mock()
     page.click("btn-connect")
     for wanted in ("[MOCK] " + WANT, "[MOCK] Saturday afternoon, please."):
-        page.until("!document.getElementById('btn-start').disabled", "not ready")
-        page.click("btn-start")
+        page.until("!document.getElementById('btn-start').disabled || !document.getElementById('btn-next-sign').disabled", "not ready")
+        page.click("btn-next-sign" if page.visible("answer") else "btn-start")
         page.until("!document.getElementById('btn-stop').disabled", "not signing")
         page.click("btn-stop")
         page.until("document.getElementById('review-draft').value === %s && document.getElementById('review').offsetParent"
@@ -180,6 +188,26 @@ def check_changing_an_approved_answer(b):
         page.click("btn-reset")
         page.connect()
     return "editing, signing again, typing and canceling each take back the approval, and Confirm does nothing"
+
+
+def check_start_and_type_after_approval(b):
+    page = b.mock()
+    page.connect()
+    for button in ("btn-type", "btn-start"):
+        page.type(WANT)
+        page.click("btn-slot-2")
+        expect(page.disabled("btn-type") and page.disabled("btn-start"), "looks like the next answer, but would take the last one back")
+        page.js("(() => { const e = document.getElementById('%s'); e.disabled = false; e.click(); })()" % button)  # even then
+        page.nothing_sent()
+        page.click("btn-reset")
+        page.connect()
+    page.sign(WANT, item="n1")
+    page.click("btn-approve")
+    page.click("btn-next-type")
+    expect(page.received() == [WANT] and page.says() == ["offer_1", "offer_2"] and page.js("document.activeElement.id") == "review-draft", "next answer")
+    page.click("btn-cancel")
+    expect(page.received() == [WANT] and not page.visible("answer") and not page.disabled("btn-start") and not page.disabled("btn-type"), "after canceling")
+    return "off while an approved answer is open, and they take it back if pressed anyway; the next answer has its own buttons"
 
 
 def check_unclear_answers(b):
@@ -362,13 +390,16 @@ def check_problems_while_signing(b):
     page.connect()
     page.type(WANT)
     page.click("btn-slot-2")
-    page.click("btn-start")
+    page.starts_signing("btn-next-sign")
     page.emit({"type": "slr.started"}, {"type": "slr.transcript.delta", "item_id": "i", "text": "Saturday mor"})
     page.until("document.getElementById('interim').textContent === 'Saturday mor'", "no text so far")
     expect(page.disabled("btn-confirm") and page.received() == [WANT], "Confirm works while signing")
     page.emit({"type": "session.ended", "reason": "worker_error"})
     page.until("/worker_error/.test(document.getElementById('error').textContent)", "not said")
-    expect(not page.visible("review") and page.received() == [WANT] and not page.disabled("btn-confirm"), "unfinished text was used")
+    expect(not page.visible("review") and page.received() == [WANT], "unfinished text was used")
+    expect(not page.visible("slot-review") and page.disabled("btn-confirm") and page.says() == ["offer_1", "offer_2"], "the old time can still be confirmed")
+    page.click("btn-confirm")
+    page.booking(OLD)
     page.connect()
     page.click("btn-start")
     page.emit({"type": "slr.started"})

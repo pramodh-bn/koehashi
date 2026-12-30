@@ -12,7 +12,7 @@ const ONE = 'Saturday, January 2, 2027, 9:00–11:00 AM Eastern Time (ET)';
 const TWO = 'Saturday, January 2, 2027, 2:00–4:00 PM Eastern Time (ET)';
 const OFFERS = ['offer_1', 'offer_2'];
 
-const say = (state, text) => f.approve(f.recognized(f.begin(state), text));
+const say = (state, text) => f.approve(f.recognized(f.begin(f.next(state)), text));
 const offered = () => say(f.initialState(), 'I want to change my delivery to Saturday.');
 const chosen = (text = 'Saturday afternoon') => say(offered(), text);
 const answer = (text, stage = 'request') => { const r = desk.understand(text, stage); return r.key || r.slot || r.kind; };
@@ -137,11 +137,12 @@ test('blank text cannot be approved, and an empty result asks to try again', () 
   assert.equal(f.approve(s), s);
   const empty = f.recognized(f.begin(f.initialState()), ' ');
   assert.deepEqual([empty.card, empty.desk.says, empty.desk.received], [null, ['retry'], []]);
-  assert.deepEqual(f.recognized(f.begin(offered()), '').desk.says, ['retry', ...OFFERS]);
+  assert.deepEqual(f.recognized(f.begin(f.next(offered())), '').desk.says, ['retry', ...OFFERS]);
 });
 
 test('editing, signing again, typing or canceling after approval takes the answer back', () => {
-  for (const [name, change] of [['edit', (s) => f.edit(s, 'Saturday morning')], ['resign', f.resign], ['retype', f.retype], ['cancel', f.cancel]]) {
+  for (const [name, change] of [['edit', (s) => f.edit(s, 'Saturday morning')], ['resign', f.resign], ['retype', f.retype], ['cancel', f.cancel],
+    ['begin', f.begin], ['type', f.type]]) {
     const s = change(chosen());
     assert.deepEqual([s.desk, s.booking, s.receipt], [offered().desk, desk.BOOKING, null], name);
     assert.equal(!!s.card && s.card.approved, false, name);
@@ -153,13 +154,40 @@ test('editing, signing again, typing or canceling after approval takes the answe
 });
 
 test('nothing can be selected or confirmed while an answer is open', () => {
-  for (const open of [f.begin, f.type, (s) => f.recognized(f.begin(s), 'Saturday morning')]) {
+  for (const open of [f.begin, f.type, (s) => f.recognized(f.begin(s), 'Saturday morning')].map((action) => (s) => action(f.next(s)))) {
     const s = open(chosen());
     assert.equal(f.canConfirm(s), false);
     assert.equal(f.confirm(s), s);
     assert.equal(f.select(s, 1), s);
   }
-  assert.equal(f.canConfirm(f.stopped(f.begin(chosen()))), true); // signing failed: the selection still stands
+});
+
+test('signing or typing after approval takes back the reply, the received answer and the selected time', () => {
+  for (const action of [f.begin, f.type]) {
+    assert.deepEqual(action(offered()).desk, f.initialState().desk);
+    assert.deepEqual(action(f.select(offered(), 2)).desk, f.initialState().desk);
+    assert.deepEqual(action(chosen()).desk, offered().desk);
+  }
+});
+
+test('a time cannot be confirmed after a new answer failed', () => {
+  for (const [name, start] of [['approved', chosen()], ['button', f.select(offered(), 2)], ['next answer', f.next(chosen())],
+    ['next answer after the button', f.select(f.next(offered()), 2)], ['approved yes', say(chosen(), 'Yes')]]) {
+    for (const failed of [f.stopped(f.begin(start)), f.stopped(f.begin(f.resign(start))), f.resign(start)]) {
+      assert.deepEqual([f.canConfirm(failed), failed.desk.selected, failed.receipt], [false, null, null], name);
+      assert.equal(f.confirm(failed), failed, name);
+    }
+  }
+  assert.equal(f.canConfirm(f.stopped(chosen())), true); // nobody was signing
+});
+
+test('the next answer keeps what the desk already has', () => {
+  const s = f.next(offered());
+  assert.deepEqual([s.card, s.desk], [null, offered().desk]);
+  assert.equal(say(offered(), 'Saturday afternoon').desk.selected, 2);
+  assert.deepEqual(f.cancel(f.type(f.next(offered()))).desk, offered().desk);
+  const open = f.recognized(f.begin(f.initialState()), 'x');
+  assert.equal(f.next(open), open); // an answer that is not approved cannot be skipped
 });
 
 test('text that nobody asked for is ignored', () => {
@@ -187,7 +215,7 @@ test('the receipt matches the slot, and the booking changes only then', () => {
 test('confirming twice books once, and nothing changes afterwards', () => {
   const done = f.confirm(chosen());
   for (const again of [f.confirm, f.begin, f.type, f.resign, f.retype, f.cancel, f.approve, (s) => f.select(s, 1), (s) => f.edit(s, 'x'),
-    (s) => f.recognized(s, 'Saturday morning')]) assert.equal(again(done), done);
+    (s) => f.recognized(s, 'Saturday morning'), f.next]) assert.equal(again(done), done);
 });
 
 test('starting over brings back the first state', () => {
