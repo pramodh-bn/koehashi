@@ -500,6 +500,45 @@ def check_small_screens_and_sizes(b):
     return "no sideways scrolling at 320, 360 and 1280 px, targets of 44 px, text of 26 px, and the simulated label stays in view"
 
 
+def check_laptop_screens(b):
+    """What the customer needs next is on the screen, without scrolling. A browser leaves about 640 px of a 768 px screen."""
+    look = """((ids) => ids.map((id) => { const e = document.getElementById(id), r = e.getBoundingClientRect();
+      const free = (x, y) => e.contains(document.elementFromPoint(x, y));
+      return scrollY === 0 && r.width > 0 && r.top >= 0 && r.bottom <= innerHeight && free(r.left + r.width / 2, r.top + 3) && free(r.left + r.width / 2, r.bottom - 3)
+        ? '' : `${id} ends at ${Math.round(r.bottom)}, scrolled ${Math.round(scrollY)}`; }).filter(Boolean))(%s)"""
+    problems = []
+    turn = ("btn-start", "btn-stop", "btn-type")
+    review = ("review-draft", "btn-approve", "btn-edit", "btn-resign", "btn-retype", "btn-cancel")
+    offers = ("btn-next-sign", "btn-next-type", "btn-slot-1", "btn-slot-2")
+    for width, height in ((1366, 768), (1280, 720), (1366, 640)):
+        def sees(state, *ids):
+            missing = page.js(look % json.dumps(["simulated", "status", *ids]))
+            if missing:
+                problems.append("%dx%d %s: %s" % (width, height, state, "; ".join(missing)))
+        size = {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False}
+        page = live(b, CallStub())
+        page.cdp.call("Emulation.setDeviceMetricsOverride", size)
+        sees("live start", "btn-connect", "btn-type")
+        page = b.mock()
+        page.cdp.call("Emulation.setDeviceMetricsOverride", size)
+        sees("start", "btn-connect", "btn-type")
+        page.connect()
+        sees("connected", *turn)
+        page.sign(WANT)
+        sees("review", *review)
+        page.click("btn-approve")
+        sees("offers", *offers)
+        page.click("btn-slot-2")
+        sees("slot", "selected", "btn-confirm")
+        page.click("btn-confirm")
+        sees("receipt", "receipt-new", "btn-again")
+        page.click("btn-reset")
+        page.type(WANT, approve=False)
+        sees("typing", *review)
+    expect(not problems, " | ".join(problems))
+    return "every next step is on the screen at 1366x768, 1280x720 and 1366x640, without scrolling"
+
+
 def check_leaving_and_other_tabs(b):
     app = b.app()
     page, other = b.page(app), b.page(app)
