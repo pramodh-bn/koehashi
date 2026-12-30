@@ -267,8 +267,11 @@ def expect(condition, message):
         raise CheckFailed(message)
 
 
+MODE_SHOWN = "!/Checking/.test(document.getElementById('mode-banner').textContent)"
+
+
 class Page:
-    def __init__(self, dev_port, url, port, deny_camera=False):
+    def __init__(self, dev_port, url, port, deny_camera=False, ready=MODE_SHOWN):
         self.port = port
         req = urllib.request.Request("http://127.0.0.1:%d/json/new?about:blank" % dev_port, method="PUT")
         with urllib.request.urlopen(req, timeout=20) as res:
@@ -276,7 +279,7 @@ class Page:
         m = re.match(r"ws://([^/:]+):(\d+)(/.*)", target["webSocketDebuggerUrl"])
         self.ws = WebSocket(m.group(1), int(m.group(2)), m.group(3))
         self.cdp = CDP(self.ws)
-        for method in ("Page.enable", "Runtime.enable", "Network.enable"):
+        for method in ("Page.enable", "Runtime.enable", "Network.enable", "Log.enable"):
             self.cdp.call(method)
         self.cdp.call("Emulation.setFocusEmulationEnabled", {"enabled": True})
         self.cdp.call("Page.addScriptToEvaluateOnNewDocument",
@@ -284,8 +287,7 @@ class Page:
         sent = self.cdp.call("Page.navigate", {"url": url})
         problem = (sent.get("result") or sent).get("errorText")
         expect(not problem, "the browser could not open %s: %s" % (url, problem))
-        self.until("document.readyState === 'complete' && !/Checking/.test("
-                   "document.getElementById('mode-banner').textContent)", "the page did not load")
+        self.until("document.readyState === 'complete' && " + ready, "the page did not load")
 
     def js(self, expression):
         ok, value = self.cdp.eval(expression, await_promise=True)

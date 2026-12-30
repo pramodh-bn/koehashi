@@ -1,8 +1,8 @@
-// Run: node --test harness/test_conversation.mjs
+// Rules of the real-time page. Run: node --test tests/realtime_state.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import * as c from '../stage-6/static/conversation.js';
-import { createEvidence } from '../stage-6/static/evidence.js';
+import * as c from '../app/static/realtime-state.js';
+import { createEvidence } from '../app/static/realtime-record.js';
 
 const on = (state, ...events) => events.reduce(c.onServerEvent, state);
 const ready = () => on(c.connect(c.initialState()), { type: 'session.created' }, { type: 'session.admitted' });

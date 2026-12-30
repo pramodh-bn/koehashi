@@ -161,7 +161,8 @@ class Conversation:
 
     def approve(self, number, text):
         """Nothing is spoken, and the hearing person sees no text, before this."""
-        text = text.strip() if isinstance(text, str) else ""
+        # The page's length limit can cut an emoji in half, and half a character cannot be sent.
+        text = text.encode("utf-8", "ignore").decode("utf-8").strip() if isinstance(text, str) else ""
         if not 1 <= len(text) <= MAX_APPROVED:
             raise Refused(400, "bad_text", "The text must have 1 to %d characters." % MAX_APPROVED)
         with self._lock:

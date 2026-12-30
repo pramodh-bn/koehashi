@@ -1,26 +1,11 @@
 __pycache__/
 *.pyc
-*.pyo
-*.pyd
 .pytest_cache/
-stage-1/data/
-stage-1/turns.log
-stage-3/data/
-stage-3/turns.log
-stage-4/data/
-stage-4/turns.log
 *.log
 
-# Local prerecorded ASL samples; never commit or publish these media files.
+# Text records of conversations and clips stay on this computer.
+runs/
+
+# Never commit or publish videos of people.
 samples/
-stage-5/data/
-stage-5/turns.log
-
-# Stage 7 round-trip results stay on this computer.
-stage-7/runs/
-
-# Stage 8 conversation records stay on this computer.
-stage-8/runs/
-
-# Stage 9 clip records stay on this computer.
-stage-9/runs/
+clips/

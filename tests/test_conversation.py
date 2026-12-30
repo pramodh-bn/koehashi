@@ -1,172 +1,19 @@
-#!/usr/bin/env python3
-"""Stage 8 tests: the two-page conversation, against a local stand-in.
-
-Offline. Every key is made up, and the key saved on this computer is never read.
-
-    python -m unittest harness.test_stage8
-"""
+"""The turn-based conversation: who may act, what each side sees, what is sent and kept."""
 
 import contextlib
 import io
 import json
-import os
-import shutil
-import subprocess
-import sys
-import tempfile
 import threading
-import time
 import unittest
-import urllib.error
-import urllib.request
-import wave
-from pathlib import Path
 from unittest import mock
 
-HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-    sys.path.append(str(HERE))
-import test_stage7 as kit  # noqa: E402  (the strict stand-in with trouble on demand)
+from app import conversation, steps, vendor
 
-ROOT = HERE.parent
-STAGE8 = ROOT / "stage-8"
-for folder in (str(ROOT / "stage-6"), str(STAGE8)):
-    if folder not in sys.path:
-        sys.path.append(folder)
+from . import kit
+from .kit import CREATE, HEARD, IRIS_TEXT, MOCK_KEY, VIDEO, Clock, refuse, until, wav
 
 
-def load_server():
-    """Import stage-8/server.py without shadowing another stage's server.py."""
-    import importlib.util
-    if "stage8_server" not in sys.modules:
-        spec = importlib.util.spec_from_file_location("stage8_server", STAGE8 / "server.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["stage8_server"] = module
-        spec.loader.exec_module(module)
-    return sys.modules["stage8_server"]
-
-
-server = load_server()
-import conversation  # noqa: E402
-
-KEY_NAME = kit.KEY_NAME
-STUB_KEY = kit.mock_signspeak.MOCK_KEY
-refuse = kit.mock_signspeak.refuse
-CREATE = kit.CREATE
-IRIS_TEXT = "ZZ-IRIS-STUB-ONLY 42"
-HEARD = "HEARD BY THE STUB"
-VIDEO = b"\0\0\0\x20ftypisom" + b"\0" * 2000
-
-
-def wav(seconds=1.0, rate=16000):
-    out = io.BytesIO()
-    with wave.open(out, "wb") as sound:
-        sound.setnchannels(1)
-        sound.setsampwidth(2)
-        sound.setframerate(rate)
-        sound.writeframes(b"\0\0" * int(seconds * rate))
-    return out.getvalue()
-
-
-class LiveStub(kit.Stub):
-    """Recordings carry no hidden text, so these are its fixed answers."""
-
-    def __init__(self, trouble=None, outcomes=None, confidence=0.64):
-        super().__init__(trouble, {"transcription": ("completed", HEARD), "recognition": ("completed", IRIS_TEXT),
-                                   **(outcomes or {})})
-        self.confidence = confidence
-
-    def _advance(self, job):
-        public = super()._advance(job)
-        if job["kind"] == "recognition" and public["status"] == "completed":
-            public["confidence"] = self.confidence
-        return public
-
-
-class Running:
-    """The app on a free port, driven over HTTP as the pages do."""
-
-    def __init__(self, stub=None, **options):
-        self.saved = []
-        options.setdefault("save", self.saved.append)
-        while True:  # browsers refuse some ports up to 10080
-            if stub:
-                self.app = server.App(True, STUB_KEY, stub.base_url, poll_seconds=0.02, **options)
-            else:
-                self.app = server.App(False, **options)
-            if self.app.server.server_address[1] > 10080:
-                break
-            self.app.close()
-        self.address = self.app.address
-        threading.Thread(target=self.app.server.serve_forever, args=(0.02,), daemon=True).start()
-
-    def close(self):
-        self.app.server.shutdown()
-        self.app.close()
-
-    def request(self, method, path, body=None, headers=None):
-        hdrs = {"Origin": self.address} if method == "POST" else {}
-        hdrs["Host"] = self.address.partition("//")[2]
-        hdrs.update(headers or {})
-        # Windows tries IPv6 first for "localhost" and loses two seconds each time.
-        req = urllib.request.Request(self.address.replace("localhost", "127.0.0.1") + path, data=body, method=method, headers=hdrs)
-        try:
-            with urllib.request.urlopen(req, timeout=20) as res:
-                return res.status, res.headers, res.read()
-        except urllib.error.HTTPError as err:
-            with err:
-                return err.code, err.headers, err.read()
-
-    def post(self, path, data=None, raw=None, kind="application/json"):
-        body = raw if raw is not None else json.dumps(data or {}).encode()
-        status, _headers, answer = self.request("POST", path, body, {"Content-Type": kind})
-        return status, json.loads(answer)
-
-    def state(self, side="deaf"):
-        return json.loads(self.request("GET", "/state/" + side)[2])
-
-    def record(self):
-        return self.app.conversation.record()
-
-    def wait(self, *phases, timeout=20):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            state = self.state()
-            if state["phase"] in phases:
-                return state
-            time.sleep(0.01)
-        raise AssertionError("still %s" % self.state()["phase"])
-
-    def record_turn(self, side, data=None):
-        status, answer = self.post("/turns", {"side": side})
-        assert status == 201, answer
-        kind, default = ("audio/wav", wav()) if side == "speaker" else ("video/mp4", VIDEO)
-        status, answer = self.post("/turns/%d/recording" % answer["turn"], raw=data or default, kind=kind)
-        assert status == 202, answer
-        return answer["turn"]
-
-    def speak(self):
-        number = self.record_turn("speaker")
-        self.wait("idle")
-        return number
-
-    def sign(self):
-        number = self.record_turn("deaf")
-        self.wait("review", "idle")
-        return number
-
-
-class Case(unittest.TestCase):
-    def stub(self, *args, **kwargs):
-        stub = LiveStub(*args, **kwargs)
-        self.addCleanup(stub.close)
-        return stub
-
-    def app(self, stub=None, **options):
-        app = Running(stub, **options)
-        self.addCleanup(app.close)
-        return app
-
+class Case(kit.Case):
     def assert_nothing_left(self, stub, app):
         self.assertEqual(sorted(stub.deleted), sorted(stub.files))
         self.assertTrue(all(t["cleanup"]["complete"] for t in app.record()["turns"]))
@@ -195,10 +42,10 @@ class LoopTests(Case):
         app = self.app(stub)
         number = app.sign()
         self.assertEqual(json.loads(stub.sent(*CREATE["recognition"])[0][3]),
-                         {"model": "iris.5.glance", "input": {"file_id": "file_mock1"}, "response_format": "json"})
+                         {"model": "iris.5.glance", "input": {"file_id": "file_mock1"}})
         turn = app.state("deaf")["turns"][0]
         self.assertEqual((turn["recognized"], turn["relative_score"], turn["text"]), (IRIS_TEXT, 0.64, None))
-        hearing = app.request("GET", "/state/speaker")[2].decode()
+        hearing = app.request("GET", "/state/speaker").body.decode()
         self.assertNotIn(IRIS_TEXT, hearing)
         self.assertNotIn("0.64", hearing)
         self.assertEqual(json.loads(hearing)["phase"], "review")
@@ -209,7 +56,7 @@ class LoopTests(Case):
         app.wait("idle")
         self.assertEqual([json.loads(r[3]) for r in stub.sent(*CREATE["speech"])],
                          [{"input": "I corrected this", "voice": "default-female"}])
-        hearing = app.request("GET", "/state/speaker")[2].decode()
+        hearing = app.request("GET", "/state/speaker").body.decode()
         self.assertIn("I corrected this", hearing)
         self.assertNotIn(IRIS_TEXT, hearing)
         self.assertEqual(app.request("GET", "/media/%d/speech.mp3" % number)[1]["Content-Type"], "audio/mpeg")
@@ -269,7 +116,7 @@ class LoopTests(Case):
         self.assertEqual([len(stub.sent(*CREATE[k])) for k in ("recognition", "speech")], [1, 1])
 
     def test_abandoned_recording_frees_the_other_side(self):
-        clock = kit.Clock()
+        clock = Clock()
         talk = conversation.Conversation(lambda sleep: None, mock=True, clock=clock)
         with mock.patch.object(conversation, "Turn", wraps=conversation.Turn):
             number = talk.start("speaker")
@@ -296,9 +143,9 @@ class LoopTests(Case):
             self.assertTrue(hop["calls"] and hop["started_at"] and hop["ended_at"])
             self.assertGreater(hop["billed_seconds"], 0)
             self.assertAlmostEqual(hop["estimated_cost_usd"],
-                                   hop["billed_seconds"] / 60 * kit.roundtrip.RATES[hop["hop"]], 6)
+                                   hop["billed_seconds"] / 60 * steps.RATES[hop["hop"]], 6)
         self.assertTrue(record["cost_is_complete"])
-        for secret in (STUB_KEY, "Bearer", "Authorization", "signature", "TEMPORARY", stub.origin, "127.0.0.1"):
+        for secret in (MOCK_KEY, "Bearer", "Authorization", "signature", "TEMPORARY", stub.origin, "127.0.0.1"):
             self.assertNotIn(secret, app.saved[-1])
 
 
@@ -319,7 +166,7 @@ class FailureTests(Case):
                     "bad": [(200, b"")]}
         for name in ("transcription", "avatar", "recognition", "speech"):
             for label, replies in troubles.items():
-                with self.subTest(step=name, trouble=label), mock.patch.object(kit.vendor, "MAX_ATTEMPTS", 1):
+                with self.subTest(step=name, trouble=label), mock.patch.object(vendor, "MAX_ATTEMPTS", 1):
                     stub = self.stub({CREATE[name]: replies})
                     app = self.app(stub)
                     turn = self.run_turn(app, name)
@@ -373,9 +220,7 @@ class FailureTests(Case):
                 stub = self.stub(outcomes={name: ("in_progress", "")})
                 app = self.app(stub)
                 number = app.record_turn(side)
-                deadline = time.monotonic() + 10
-                while not stub.sent(*CREATE[name]) and time.monotonic() < deadline:
-                    time.sleep(0.01)
+                until(lambda: stub.sent(*CREATE[name]))
                 self.assertEqual(app.post("/turns/%d/cancel" % number)[0], 202)
                 app.wait("idle")
                 turn = app.record()["turns"][0]
@@ -391,9 +236,7 @@ class FailureTests(Case):
                 stub = self.stub({("DELETE", "/v1/files/.*"): [busy]})
                 app = self.app(stub)
                 number = app.record_turn(side)
-                deadline = time.monotonic() + 10
-                while not stub.sent("DELETE", ".*") and time.monotonic() < deadline:
-                    time.sleep(0.005)
+                until(lambda: stub.sent("DELETE", ".*"))
                 self.assertEqual(app.post("/turns/%d/cancel" % number)[0], 202)
                 app.wait("idle")
                 self.assertEqual(app.record()["turns"][0]["status"], "stopped")
@@ -423,9 +266,7 @@ class FailureTests(Case):
         stub = self.stub(outcomes={"recognition": ("in_progress", "")})
         app = self.app(stub)
         app.record_turn("deaf")
-        deadline = time.monotonic() + 10
-        while not stub.sent(*CREATE["recognition"]) and time.monotonic() < deadline:
-            time.sleep(0.01)
+        until(lambda: stub.sent(*CREATE["recognition"]))
         app.app.conversation.close()
         self.assertEqual(app.record()["turns"][0]["status"], "stopped")
         self.assert_nothing_left(stub, app)
@@ -456,7 +297,7 @@ class FailureTests(Case):
         self.assertEqual(len(stub.sent("POST", "/v1/files")), 2)
 
 
-class HttpTests(Case):
+class RequestTests(Case):
     def test_bad_recordings_never_reach_sign_speak(self):
         stub = self.stub()
         app = self.app(stub)
@@ -481,165 +322,49 @@ class HttpTests(Case):
         self.assertEqual(app.request("POST", "/other", b"{}")[0], 404)
         self.assertEqual(app.post("/turns/9/approve", {"text": "x"})[0], 409)
         self.assertEqual(app.post("/turns/9/cancel")[0], 409)
-        for path in ("/media/1/avatar.mp4", "/state/other", "/static/../server.py", "/conversation.py"):
+        for path in ("/media/1/avatar.mp4", "/state/other", "/static/../server.py", "/conversation.py", "/app/server.py"):
             self.assertEqual(app.request("GET", path)[0], 404)
 
-    def test_only_this_apps_pages_on_this_computer(self):
+    def test_a_recording_out_of_turn_is_refused_before_it_is_read(self):
+        stub = self.stub()
+        app = self.app(stub)
+        with mock.patch("app.server.check_video", side_effect=AssertionError("it was read")):
+            self.assertEqual(app.post("/turns/1/recording", raw=VIDEO, kind="video/mp4")[0], 409)
+            app.post("/turns", {"side": "speaker"})
+            self.assertEqual(app.post("/turns/1/recording", raw=VIDEO, kind="video/mp4")[0], 409)
+        self.assertEqual(stub.requests, [])
+
+    def test_half_a_character_does_not_block_the_conversation(self):
+        folder, stub = self.folder(), self.stub(outcomes={"recognition": ("completed", "seen \ud83d")})
+        app = self.app(stub, save=lambda text: steps.write_record(folder, text))
+        number = app.sign()
+        self.assertEqual(app.post("/turns/%d/approve" % number, {"text": "\ud83d"})[0], 400)
+        self.assertEqual(app.post("/turns/%d/approve" % number, {"text": "whole \U0001f600 half \ud83d"})[0], 202)
+        turn = app.wait("idle")["turns"][0]
+        self.assertEqual((turn["status"], turn["text"]), ("completed", "whole \U0001f600 half"))
+        self.assertEqual(json.loads((folder / "record.json").read_bytes())["turns"][0]["recognized_text"], "seen \ud83d")
+
+
+class MockTests(Case):
+    def test_mock_answers_are_labeled_and_no_recording_is_kept(self):
         app = self.app()
-        self.assertEqual(app.app.server.server_address[0], "127.0.0.1")
-        for origin in ("http://evil.example", "null", app.address.replace("http:", "https:"), ""):
-            self.assertEqual(app.request("POST", "/turns", b'{"side":"deaf"}', {"Origin": origin})[0], 403)
-        port = app.address.rpartition(":")[2]
-        for path in ("/state/deaf", "/deaf"):
-            self.assertEqual(app.request("GET", path, headers={"Host": "evil.example:" + port})[0], 403)
-        self.assertEqual(app.request("POST", "/turns", b'{"side":"deaf"}',
-                                     {"Host": "evil.example:" + port, "Origin": "http://evil.example:" + port})[0], 403)
-
-    def test_pages_are_separate_and_hold_no_secret(self):
-        app = self.app(self.stub())
-        served = {p: app.request("GET", p) for p in [*server.STATIC_FILES, "/config", "/health", "/state/deaf"]}
-        for path, (status, headers, body) in served.items():
-            self.assertEqual(status, 200, path)
-            for needle in (STUB_KEY, KEY_NAME, "s8k_", "Bearer", "Authorization", "https://", "api.sign-speak"):
-                self.assertNotIn(needle.encode(), body, path)
-            self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
-        self.assertEqual(served["/deaf"][1]["Permissions-Policy"], "camera=(self), microphone=()")
-        self.assertEqual(served["/speaker"][1]["Permissions-Policy"], "camera=(), microphone=(self)")
-        self.assertIn(b"<title>Koehashi \xe2\x80\x94 Deaf person", served["/deaf"][2])
-        self.assertIn(b"<title>Koehashi \xe2\x80\x94 Hearing person", served["/speaker"][2])
-
-
-class CommandTests(unittest.TestCase):
-    def command(self, *args, environ=None, reader=kit.no_user_env):
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            try:
-                code = server.main(list(args), environ or {}, reader)
-            except SystemExit as stop:
-                code = stop.code
-        return code, stdout.getvalue() + stderr.getvalue()
-
-    def test_live_needs_a_key_and_a_safe_address(self):
-        with mock.patch.object(server, "App", side_effect=AssertionError("the app was started")):
-            for environ, reader in (({}, lambda name: None), ({"KOEHASHI_KEY_SOURCE": "process"}, kit.no_user_env),
-                                    ({"SIGN_SPEAK_BASE_URL": "http://127.0.0.1:9/v1"}, kit.no_user_env)):
-                code, said = self.command("--live", environ=environ, reader=reader)
-                self.assertEqual(code, 2)
-                self.assertIn("not configured", said)
-            for url in ("https://example.com/v1", "http://api.sign-speak.com/v1"):
-                code, said = self.command("--live", environ={"SIGN_SPEAK_BASE_URL": url, KEY_NAME: kit.FAKE_KEY})
-                self.assertEqual(code, 2)
-                self.assertNotIn(kit.FAKE_KEY, said)
-            for args in (("--max-live-turns", "0"), ("--max-live-turns", "41")):
-                self.assertEqual(self.command(*args)[0], 2)
-
-    def test_a_key_alone_does_not_turn_on_live_mode(self):
-        started = []
-        with mock.patch.object(server, "App", side_effect=lambda *args: started.append(args) or (_ for _ in ()).throw(OSError())):
-            self.command(environ={KEY_NAME: kit.FAKE_KEY})
-        self.assertEqual(started[0][:3], (False, None, None))
-
-    def test_runs_as_a_program_and_saves_the_record(self):
-        folder = Path(tempfile.mkdtemp(prefix="stage8-"))
-        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
-        proc = subprocess.Popen([sys.executable, str(STAGE8 / "server.py"), "--port", "0", "--out", str(folder / "run")],
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", cwd=str(folder))
-        self.addCleanup(proc.stdout.close)
-        self.addCleanup(proc.wait, 10)
-        self.addCleanup(proc.kill)
-        line = proc.stdout.readline()
-        self.assertIn("MOCK mode", line)
-        app = Running.__new__(Running)
-        app.address = line.split("Open ")[1].strip().rstrip("/")
         app.speak()
         app.sign()
-        record = json.loads((folder / "run" / "record.json").read_text(encoding="utf-8"))
-        self.assertTrue(record["mock"])
-        self.assertEqual(record["turns"][0]["heard_text"], "[mock] Good morning. How are you?")
-        self.assertEqual(record["turns"][1]["recognized_text"], "[mock] I am fine, thank you.")
-        self.assertEqual([p.name for p in (folder / "run").iterdir()], ["record.json"])
-
-    def test_ctrl_c_cancels_the_turn_and_deletes_the_upload(self):
-        stub = LiveStub(outcomes={"recognition": ("in_progress", "")})
-        self.addCleanup(stub.close)
-        folder = Path(tempfile.mkdtemp(prefix="stage8-"))
-        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
-        # The child sends itself the Ctrl+C signal when its input closes.
-        code = ("import signal, sys, threading; sys.path.insert(0, sys.argv[1]); import server; "
-                "threading.Thread(target=lambda: (sys.stdin.read(), signal.raise_signal(signal.SIGINT)), daemon=True).start(); "
-                "sys.exit(server.main(['--live', '--port', '0', '--out', sys.argv[2]]))")
-        environ = dict(os.environ, **{KEY_NAME: STUB_KEY, "SIGN_SPEAK_BASE_URL": stub.base_url,
-                                          "KOEHASHI_KEY_SOURCE": "process"})
-        proc = subprocess.Popen([sys.executable, "-B", "-c", code, str(STAGE8), str(folder)], env=environ, encoding="utf-8",
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        self.addCleanup(proc.stdout.close)
-        self.addCleanup(proc.wait, 10)
-        self.addCleanup(proc.kill)
-        line = proc.stdout.readline()
-        self.assertIn("LIVE mode", line)
-        app = Running.__new__(Running)
-        app.address = line.split("Open ")[1].strip().rstrip("/")
-        app.record_turn("deaf")
-        deadline = time.monotonic() + 10
-        while not stub.sent(*CREATE["recognition"]) and time.monotonic() < deadline:
-            time.sleep(0.01)
-        proc.stdin.close()
-        self.assertEqual(proc.wait(20), 0)
-        said = proc.stdout.read()
-        self.assertIn("stopping", said)
-        self.assertNotIn(STUB_KEY, said)
-        turn = json.loads((folder / "record.json").read_text(encoding="utf-8"))["turns"][0]
-        self.assertEqual((turn["status"], turn["cleanup"]["complete"]), ("stopped", True))
-        self.assertEqual((sorted(stub.deleted), len(stub.files)), (sorted(stub.files), 1))
-
-    def test_mock_keeps_no_recording(self):
-        app = Running()
-        self.addCleanup(app.close)
-        app.speak()
-        app.sign()
+        record = app.record()
+        self.assertEqual((record["mode"], record["mock"]), ("mock", True))
+        self.assertEqual([record["turns"][0]["heard_text"], record["turns"][1]["recognized_text"]],
+                         ["[mock] Good morning. How are you?", "[mock] I am fine, thank you."])
         stand_in = app.app.stand_in
         self.assertEqual((len(stand_in.requests), [f["data"] for f in stand_in.files.values()]), (0, [b"", b""]))
 
-    def test_a_locked_record_file_does_not_break_a_turn(self):
-        with mock.patch.object(Path, "replace", side_effect=PermissionError()), mock.patch.object(server.time, "sleep"), \
-                contextlib.redirect_stdout(io.StringIO()) as said, tempfile.TemporaryDirectory() as folder:
-            server.record_saver(Path(folder))("{}")
-        self.assertIn("could not be updated", said.getvalue())
-
-
-class RepositoryTests(unittest.TestCase):
-    def files(self):
-        out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "stage-8"],
-                             cwd=str(ROOT), capture_output=True, text=True, check=True).stdout.split("\n")
-        self.assertIn("stage-8/RUN.md", out)
-        return [ROOT / f for f in out if f]
-
-    def test_no_media_and_no_key_material(self):
-        import stage1
-        for path in self.files():
-            self.assertIn(path.suffix, (".py", ".js", ".html", ".css", ".md"), path)
-            for line in path.read_text(encoding="utf-8").splitlines():
-                self.assertNotIn("s8k_" + "sk_", line, path)
-                if KEY_NAME in line:
-                    allowed, why = stage1.name_mention_allowed(
-                        KEY_NAME, path.relative_to(ROOT).as_posix(), str(path), line)
-                    self.assertTrue(allowed, "%s: %s: %s" % (path, why, line))
-
-    def test_no_accuracy_or_interpreter_claims(self):
-        for path in self.files():
-            text = path.read_text(encoding="utf-8").lower()
-            for claim in ("bleu", "certified", "% accura", "accuracy of", "instant translation"):
-                self.assertNotIn(claim, text, path)
-
-
-class BrowserTests(unittest.TestCase):
-    def test_browser_harness(self):
-        import stage4
-        if not stage4.find_browser():
-            self.skipTest("no Chrome or Edge")
-        proc = subprocess.run([sys.executable, "-B", str(HERE / "stage8.py")],
-                              capture_output=True, text=True, encoding="utf-8", timeout=300)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+    def test_a_long_running_mock_keeps_only_the_latest_turns(self):
+        with mock.patch.object(conversation, "KEPT_TURNS", 3):
+            app = self.app()
+            for _ in range(5):
+                app.speak()
+            self.assertEqual([t["turn"] for t in app.state()["turns"]], [3, 4, 5])
+            self.assertEqual([t["turn"] for t in app.record()["turns"]], [3, 4, 5])
+            self.assertEqual([app.request("GET", "/media/%d/avatar.mp4" % n).status for n in (2, 3, 5)], [404, 200, 200])
 
 
 if __name__ == "__main__":

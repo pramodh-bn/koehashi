@@ -1,47 +1,57 @@
-# Koehashi — a relay call between a hearing person and a Deaf person.
-Eradicating the communication barrier for 70 million Deaf people.
+# Koehashi
+
+A hearing person and a Deaf person talk to each other, each in their own language, with [Sign-Speak IRIS 5](https://sign-speak.com). **The Deaf person decides what is said for them:** the text that IRIS 5 reads from their signing is shown to them first, and nothing is spoken until they have corrected or approved it.
+
+Built for the Sign-Speak IRIS 5 Hackathon.
 
 ## What it does
-Koehashi connects a hearing person and a Deaf person in a structured relay call. The AI agent acts as a translation conduit between languages: it carries each person's words to the other person in their preferred modality without adding unsolicited commentary, answering questions, or editorializing.
 
-Because `stage-1/KEY_TEST.md` recorded a gating verdict of `fail` (trial key for sign-to-text was unobtained within budget), this deployment implements the **fallback branch** (Stage 1 one-way voice-to-sign relay plus the §9 fallback captioned clip, with Stage 2 skipped):
-- Spoken hearing input is transcribed, word-for-word verified, and relayed into synthesized ASL video.
-- The sign-to-text direction is demonstrated using a pre-recorded ASL video clip captioned by SignCaption, whose caption text is voiced aloud by the Napster avatar.
+- **Take turns on two pages.** The hearing person speaks on one page, and an AI avatar signs the text on the other. The Deaf person signs to the camera, checks the text and approves it, and a voice says it on the hearing page.
+- **Sit at one screen, in real time.** IRIS 5 reads the signing over a live connection while the camera is on. The signer still approves the text. The hearing person types a reply, and the avatar signs it.
+- **Read a video file.** One command sends one short clip to IRIS 5 and prints exactly what comes back.
 
-## How it works
-- **Napster API**: Runs the Realtime Omniagent session (voice input/output) and relays the hearing person's spoken words to the Deaf person and voices the Deaf person's captioned words aloud. On the Hearing side, a **Connect live face** button loads the official Napster Web SDK (`@touchcastllc/napster-companion-api` v2.0.0, vendored unmodified with documented provenance, served same-origin) to render the agent's live audio/video face over WebRTC. The browser gets only a short-lived token from the same-origin `POST /face-session`; the secret API key never leaves the server. The face is shown as live only once the SDK reports the avatar ready (HTTPS/localhost required for mic access), otherwise an honest "not available" state — never a placeholder. The SDK's WebRTC signaling websocket to Napster is opt-in (after the click) and disabled in deterministic mock mode.
-- **Signapse SignStream**: Generates American Sign Language (ASL) video from the relayed message text via digital signer JAY.
-- **Sign-Speak SignCaption**: Captions pre-recorded ASL video clips for playback and voicing (fallback branch).
+## Try it
 
-## How to run
-```bash
-docker build -t koehashi-stage4 .
-docker run -d -p 8080:8080 -e PORT=8080 -e NAPSTER_API_KEY=$NAPSTER_API_KEY -e NAPSTER_AGENT_ID=$NAPSTER_AGENT_ID -e SIGNAPSE_API_KEY=$SIGNAPSE_API_KEY --name koehashi-app koehashi-stage4
+You need Python 3.12 or newer and Edge or Chrome. There is nothing to install.
+
 ```
-Access the relay-call screen at `http://localhost:8080/`.
+python -m app.server
+```
 
-## Demo video
-The demonstration video is available in the repository at `stage-4/demo_video.mp4` (runtime 2:30, adhering to the 3-minute cap).
+Open <http://localhost:8100/>. This is **mock mode**: a stand-in on your computer plays Sign-Speak, answers with fixed samples marked as mock, recognizes and signs nothing, and costs nothing. [RUN.md](RUN.md) explains live mode, hosting, settings, costs and tests.
+
+## What has been seen live
+
+All of this is from 2026-12-29, before the code was brought together in one tree. **The combined app has only been tested offline so far; a live check is still to come.**
+
+- **Turns on two pages:** one session, with one person using both pages. All four recordings came back as text. Of the two signed ones, the signer reported one match and one that was only partly right. A signed turn took 13 to 17 seconds.
+- **Real time:** one recorded session returned text for three short phrases, 1 to 2 seconds after Stop. The signer approved two and discarded one; what they meant to sign has not been confirmed. In an earlier session, the signer reported that the text did not match. The real-time avatar has not been seen live.
+- **Video files:** six clips with a mixed result, listed in [RUN.md](RUN.md).
+
+This is far too little to say how well IRIS 5 understands signing, and we make no such claim.
 
 ## Honest limits
-- **Turn-based by design**: Generation requires approximately 15 seconds per signed message. Signing is AI-generated translation assistance with no human check.
-- **Pre-recorded fallback**: In this fallback branch, the sign-to-text clip is pre-recorded and captioned by SignCaption; it is not live recognition.
-- **No certification claims**: Signing and captions are translation aids and are not certified interpretations. No vendor accuracy or BLEU figures are quoted.
 
-## AI-use disclosure (official rules §10(a))
-This submission was built with AI assistance. The code, test harnesses, and documentation were generated by OpenCode running the Dark Factory agent team architecture (Lead, Implementer, and Reviewer seats) from specifications authored by the entrant. The entrant designed the architecture, selected the vendors, authored the specifications, reviewed each stage deliverable, recorded video assets, and verified submission readiness.
+- The avatar is AI, not a human interpreter. No fluent signer has checked its signing.
+- Every step can be wrong. The relative score that Sign-Speak returns does not say whether the text is right.
+- A server holds **one conversation, shared by everyone who can open it**. There are no separate rooms.
+- It is a prototype. Do not use it where a mistake could hurt someone, such as in medical or legal situations.
 
-## Stage 5: scripted simulation (`stage-5/`, route `/stage-5`)
-A separate second screen that plays labeled pre-recorded ASL sample clips, shows each clip's supplied caption, sends that caption unchanged through the existing Napster relay, shows the English output, then relays a scripted hearing reply and plays the Signapse ASL video. It is a **prerecorded simulation — captions are supplied ground truth, not live sign recognition.** The sample media is local-only and never committed (`samples/` is git-ignored); only `stage-5/sample_manifest.json` ships. See `stage-5/RUN.md`; verify with `python harness/stage5.py --stage-dir stage-5 --port 18500 [--samples-dir <local samples>]` (10 checks incl. the capacity queue).
+## Privacy
 
-## Stage 6: live signing with Sign-Speak IRIS 5 (`stage-6/`, separate program)
-**New for the IRIS 5 Hackathon.** A Deaf person signs to the camera, checks and corrects the recognized English, and approves it before it is spoken. The hearing person types a reply, which is shown as text and signed by Sign-Speak's AI avatar (not a human interpreter). It connects the browser to Sign-Speak's realtime API over WebRTC, and the API key stays on the server. **Current status: tried live twice on 2026-12-29, with one signer. In the first try, the signer reported that the text did not match what they signed; no record was saved. In the second, one recorded session returned text for 3 short phrases, 1 to 2 seconds after Stop; the signer approved 2 and discarded 1. What they meant to sign in it has not been confirmed, and a further session was not saved. The live avatar has not been verified.** The default mode is a labeled mock that does no recognition or signing. A button saves the text record of a session, without video or credentials. Stages 1-5 are unchanged by it, and Stage 5 is the fallback demonstration. Run it with `python stage-6/server.py` and open `http://localhost:8090/`; see `stage-6/RUN.md`. Verify with `python -m unittest harness.test_stage6`.
+- The Sign-Speak key stays on the server. The browser gets only a secret that opens one real-time session and expires after a minute.
+- Recordings are held in memory and never written to disk, and each upload to Sign-Speak is deleted after its step. Sign-Speak keeps deleted files for up to 14 days and job results for 30 days, and its terms let it use content to train its models. The pages explain that Sign-Speak may keep and use a recording before a camera or microphone is turned on.
+- Only a text record is saved, on the computer that runs the app.
 
-## Stage 7: Sign-Speak round trip (`stage-7/`, separate command)
-**New for the IRIS 5 Hackathon.** One command sends a made-up sentence through text to speech, speech to text, the signing avatar and IRIS 5 sign recognition, then shows what came back at each step with times and estimated cost. No personal video is used. **Current status: one live run, on 2026-12-29, returned the same words for one short sentence signed by the avatar. That says nothing about how well IRIS 5 understands Deaf people.** Run `python stage-7/roundtrip.py`; see `stage-7/RUN.md`. Verify with `python -m unittest harness.test_stage7`.
+## Where things are
 
-## Stage 8: a conversation on two pages (`stage-8/`, separate program)
-**New for the IRIS 5 Hackathon.** The hearing person speaks on one page, and Sign-Speak's AI avatar (not a human interpreter) signs the text on the other. The Deaf person signs to the camera and corrects, approves or discards the text from IRIS 5. The hearing person sees and hears it only after approval. It is turn-based, and both pages run on one computer. **Current status: one live session, on 2026-12-29, with one person using both pages. All four recordings came back as text; of the two signed ones, the signer reported one match and one that was only partly right. That does not measure how well IRIS 5 understands signing.** The default mode is a labeled mock. Run `python stage-8/server.py` and open `http://localhost:8100/`; see `stage-8/RUN.md`. Verify with `python -m unittest harness.test_stage8`.
+| Path | What |
+| --- | --- |
+| `app/` | The program: Python standard library and plain JavaScript, no other packages |
+| `tests/` | Offline tests, including both page suites in a real browser |
+| [RUN.md](RUN.md) | How to run, host and test it |
+| [docs/STAGE-HISTORY.md](docs/STAGE-HISTORY.md) | How it was built, and where the earlier versions are |
 
-## Stage 9: IRIS 5 on a video file (`stage-9/`, separate program)
-**New for the IRIS 5 Hackathon.** One command sends one short signing clip to IRIS 5 and prints exactly the text it returns, with an estimated cost and a record. **Current status: six live clips were sent on 2026-12-29, with a mixed result. For three clips that appear to be Sign-Speak's own demo videos, IRIS 5 returned the claimed meaning. For three clips of other signers from Wikimedia Commons, one text was mostly right with parts missing, one was right but returned twice, and one clip returned no text. Six clips do not measure how well IRIS 5 understands signing.** The default mode is a labeled mock that does not read the clip. Run `python stage-9/translate_clip.py CLIP.mp4`; see `stage-9/RUN.md`, also for which clips may be sent. Verify with `python -m unittest harness.test_stage9`.
+## Use of AI
+
+The code, tests and documents were written with AI coding agents, following the entrant's direction and product decisions. The entrant took part in the live tests as the signer.

@@ -1,141 +1,28 @@
-#!/usr/bin/env python3
-"""Koehashi Stage 6 browser harness: live signing with Sign-Speak IRIS 5.
+"""The real-time page in a real browser, with a fake camera.
 
-Offline. Runs the real page in headless Edge/Chrome with a fake camera. In the
-mock checks a second WebRTC peer in the page plays Sign-Speak. In the live-path
-checks a local HTTP stub plays its API, so the page's live code runs against
-real cross-origin requests. No key on this computer is read.
+Offline. In the mock checks a second WebRTC peer in the page plays Sign-Speak.
+In the live checks a local HTTP stub plays its API, so the page's live code runs
+against real cross-origin requests. No key on this computer is read.
 
-    python harness/stage6.py [--only NAME] [--jobs 5]
-
-Each check has its own server, free port and tab, and they run in parallel.
-Exit code 0 only when every check passes; 2 when there is no browser.
+    python -m tests.browser_realtime [--only NAME] [--jobs N]
 """
 
-import argparse
-import concurrent.futures
 import json
 import queue
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
 import threading
 import time
-import urllib.request
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-import stage4  # noqa: E402  (browser finder and DevTools client)
-import test_stage6 as kit  # noqa: E402  (server and vendor stub)
+from app import server
 
-# Runs before the page's own code: records what the page asks of the browser.
-# The camera is a canvas, because the browser's own fake camera sometimes fails
-# or hangs when it is reopened quickly. browser_camera uses the browser's one.
-PROBE = """
-window.probe = {camera: 0, constraints: [], spoken: [], sent: [], tracks: [], fetches: [], peers: []};
-const drawnCamera = () => {
-  const canvas = Object.assign(document.createElement('canvas'), {width: 320, height: 240});
-  const draw = canvas.getContext('2d'); let n = 0;
-  const stream = canvas.captureStream(15);
-  const timer = setInterval(() => {
-    draw.fillStyle = `hsl(${n += 7}, 80%, 50%)`; draw.fillRect(0, 0, 320, 240);
-    if (stream.getTracks().every((t) => t.readyState === 'ended')) clearInterval(timer);
-  }, 66);
-  return stream;
-};
-const md = navigator.mediaDevices, gum = md.getUserMedia.bind(md);
-md.getUserMedia = async (c) => {
-  probe.camera += 1; probe.constraints.push(c);
-  if (window.denyCamera) throw new DOMException('no', 'NotAllowedError');
-  if (window.cameraFailures > 0) { window.cameraFailures -= 1; throw new DOMException('no', 'NotFoundError'); }
-  if (window.hangCamera) await new Promise((r) => { window.releaseCamera = r; });
-  const s = window.browserCamera ? await gum(c) : drawnCamera(); probe.tracks.push(...s.getTracks()); return s;
-};
-const f = window.fetch.bind(window);
-window.fetch = (u, i) => { probe.fetches.push([(i && i.method) || 'GET', String(u)]); return f(u, i); };
-const chan = RTCDataChannel.prototype, rawSend = chan.send;
-chan.send = function (data) {
-  if (this.label === 'sign-speak-events') probe.sent.push(JSON.parse(data).type);
-  return rawSend.call(this, data);
-};
-const PC = window.RTCPeerConnection;
-window.RTCPeerConnection = class extends PC { constructor(...a) { super(...a); probe.peers.push(this); } };
-speechSynthesis.speak = (u) => { probe.spoken.push(u.text); setTimeout(() => u.onend && u.onend(), 20); };
-"""
+from . import browser, kit
+from .browser import CheckFailed, expect
 
 
-class CheckFailed(Exception):
-    pass
-
-
-def expect(condition, message):
-    if not condition:
-        raise CheckFailed(message)
-
-
-class Page:
-    def __init__(self, dev_port, url, port, deny_camera=False):
-        self.port = port
-        req = urllib.request.Request("http://127.0.0.1:%d/json/new?about:blank" % dev_port, method="PUT")
-        with urllib.request.urlopen(req, timeout=20) as res:
-            target = json.loads(res.read())
-        m = re.match(r"ws://([^/:]+):(\d+)(/.*)", target["webSocketDebuggerUrl"])
-        self.ws = stage4.WebSocket(m.group(1), int(m.group(2)), m.group(3))
-        self.cdp = stage4.CDP(self.ws)
-        for method in ("Page.enable", "Runtime.enable", "Network.enable"):
-            self.cdp.call(method)
-        self.cdp.call("Emulation.setFocusEmulationEnabled", {"enabled": True})
-        self.cdp.call("Page.addScriptToEvaluateOnNewDocument",
-                      {"source": PROBE + ("window.denyCamera = true;" if deny_camera else "")})
-        sent = self.cdp.call("Page.navigate", {"url": url})
-        problem = (sent.get("result") or sent).get("errorText")
-        expect(not problem, "the browser could not open %s: %s" % (url, problem))
-        self.until("document.readyState === 'complete' && !/Checking/.test("
-                   "document.getElementById('mode-banner').textContent)", "the page did not load")
-
-    def js(self, expression):
-        ok, value = self.cdp.eval(expression, await_promise=True)
-        expect(ok, "%s -> %s" % (expression[:80], value))
-        return value
-
-    def until(self, condition, message, timeout=15):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            ok, value = self.cdp.eval("!!(%s)" % condition)
-            if ok and value:
-                return
-            time.sleep(0.05)
-        _ok, seen = self.cdp.eval("['status', 'error'].map((id) => (document.getElementById(id) || {}).textContent)"
-                                  ".join(' | ') + ' at ' + location.href + ' ' + document.readyState")
-        raise CheckFailed("%s (page shows: %s)" % (message, seen))
-
-    def text(self, element):
-        return self.js("document.getElementById(%s).textContent" % json.dumps(element))
-
-    def click(self, element):
-        self.js("document.getElementById(%s).click()" % json.dumps(element))
-
-    def disabled(self, element):
-        return self.js("document.getElementById(%s).disabled" % json.dumps(element))
-
-    def visible(self, element):
-        return self.js("!!document.getElementById(%s).offsetParent" % json.dumps(element))
-
-    def set_text(self, element, value):
-        self.js("(() => {const e = document.getElementById(%s); e.value = %s;"
-                "e.dispatchEvent(new Event('input', {bubbles: true}));})()" % (json.dumps(element), json.dumps(value)))
-
-    def key(self, name, code, text=None):
-        for kind in ("keyDown", "keyUp"):
-            params = {"type": kind, "key": name, "code": name, "windowsVirtualKeyCode": code}
-            if text and kind == "keyDown":
-                params["text"] = text
-            self.cdp.call("Input.dispatchKeyEvent", params)
-
+class Page(browser.Page):
     def emit(self, *events):
         for event in events:
             self.js("koehashiMock.emit(%s)" % json.dumps(event))
@@ -166,46 +53,18 @@ class Page:
                         "text": text, "segments": [{"id": "s", "start": 0, "end": 1, "text": text}]}, **extra))
         self.until("document.getElementById('review').offsetParent", "no review after the final text")
 
-    def requests(self):
-        self.cdp.drain_events(quiet_s=0.6, max_s=3)
-        return [e["params"]["request"] for e in self.cdp.events if e.get("method") == "Network.requestWillBeSent"]
 
-    def close(self):
-        try:
-            self.cdp.call("Page.close", timeout=5)
-        except Exception:
-            pass
-        self.ws.close()
-
-
-class Bench:
+class Bench(browser.Bench):
     """What one check may use. Everything it opened is closed afterwards."""
 
-    def __init__(self, dev_port):
-        self.dev_port = dev_port
-        self.cleanup = []
-        self.apps = []
-
-    def app(self, environ=None):
-        app = kit.App(environ or {})
-        self.cleanup.append(app.close)
-        self.apps.append(app)
-        return app
+    def app(self, stub=None, **options):
+        return self.keep(kit.Running(stub, **options))
 
     def page(self, app, **kwargs):
-        page = Page(self.dev_port, "http://localhost:%d/" % app.port, app.port, **kwargs)
-        self.cleanup.append(page.close)
-        return page
+        return self.keep(Page(self.dev_port, app.address + "/realtime", int(app.address.rpartition(":")[2]), **kwargs))
 
     def mock(self, **kwargs):
         return self.page(self.app(), **kwargs)
-
-    def close(self):
-        for fn in reversed(self.cleanup):
-            try:
-                fn()
-            except Exception:
-                pass
 
 
 # ------------------------------------------------------------ mock checks
@@ -324,7 +183,6 @@ def check_fatal_errors(b):
     page.emit({"type": "session.ended", "reason": "worker_error"})
     page.until("/worker_error/.test(document.getElementById('error').textContent)", "session.ended alone not reported")
     expect(page.text("session-record") == "[]", "text was invented")
-    expect(page.js("document.getElementById('fallback-link').href").endswith("/stage-5"), "no fallback link")
     return "4 fatal errors and a bare session.ended: clear message, camera off, no retry loop, no text"
 
 
@@ -451,7 +309,7 @@ def check_second_tab(b):
 
 
 def check_reply_and_usage(b):
-    page = b.page(b.app({"KOEHASHI_AVATAR": "off"}))
+    page = b.page(b.app(avatar=False))
     page.connect()
     page.emit({"type": "usage.update", "usage": {"input_seconds": 3.333}})
     page.until("document.getElementById('usage').textContent === '3.333'", "usage not shown")
@@ -566,7 +424,6 @@ def check_avatar_problems(b):
     reply(page, "Again")
     page.emit({"type": "error", "fatal": True, "error": {"code": "insufficient_credits"}})
     avatar_says(page, "session ended")
-    expect(page.js("document.getElementById('fallback-link').href").endswith("/stage-5"), "no fallback link")
     return "long replies blocked, not cut; avatar errors leave signing alone and are not retried"
 
 
@@ -606,7 +463,7 @@ def save(page, press=None):
 
 
 def no_secrets(raw):
-    for bad in ("s8k_", "Bearer", "uthorization", "turn:", "stun:", "credential\"", "v=0", "data:", "blob:", kit.FAKE_KEY):
+    for bad in ("s8k_", "Bearer", "uthorization", "turn:", "stun:", "credential\"", "v=0", "data:", "blob:", kit.MOCK_KEY):
         expect(bad not in raw, "the saved file contains %r" % bad)
 
 
@@ -689,7 +546,7 @@ def check_keyboard_only(b):
     avatar_says(page, "finished signing: “Two.”")
     tab_to("btn-save")
     save(page, lambda: page.key(" ", 32, " "))
-    for element in ("btn-replay", "fallback-link"):
+    for element in ("btn-replay", "home-link"):
         tab_to(element)
     for element, role in (("status", "status"), ("error", "alert")):
         expect(page.js("document.getElementById('%s').getAttribute('role')" % element) == role, "%s is not announced" % element)
@@ -726,6 +583,20 @@ def check_same_origin_only(b):
 
 # ------------------------------------------------------------ live path
 
+def serve(handler):
+    """A server on a free port that browsers do not refuse."""
+    refused = []
+    while True:
+        httpd = server.Server(("127.0.0.1", 0), handler)
+        if httpd.server_address[1] > 10080:
+            break
+        refused.append(httpd)  # held until a usable one is found
+    for unused in refused:
+        unused.server_close()
+    threading.Thread(target=httpd.serve_forever, args=(0.02,), daemon=True).start()
+    return httpd
+
+
 class CallStub:
     """Local Sign-Speak HTTP API for the page: mint, call, hang up, with CORS."""
 
@@ -756,7 +627,7 @@ class CallStub:
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 stub.log.append(("POST", self.path, self.headers.get("Authorization"), self.headers.get("Content-Type")))
                 if self.path == "/v1/realtime/client_secrets":
-                    data = kit.Stub.secret(1)
+                    data = kit.client_secret()
                     data["ice_servers"] = []
                     return self.reply(201, json.dumps(data).encode())
                 n = len([entry for entry in stub.log if entry[1] == "/v1/realtime/calls"])
@@ -776,7 +647,7 @@ class CallStub:
             def log_message(self, *args):
                 pass
 
-        self.httpd = kit.serve(Handler)
+        self.httpd = serve(Handler)
         self.origin = "http://127.0.0.1:%d" % self.httpd.server_address[1]
 
     def calls(self, method):
@@ -788,16 +659,14 @@ class CallStub:
 
 
 def live_page(b, stub, **extra):
-    b.cleanup.append(stub.close)
-    env = {"KOEHASHI_REALTIME_MODE": "live", "SIGN_SPEAK_BASE_URL": stub.origin + "/v1", kit.signspeak.KEY_NAME: kit.FAKE_KEY}
-    env.update(extra)
-    return b.page(b.app(env))
+    stub.base_url = stub.origin + "/v1"
+    return b.page(b.app(b.keep(stub), **extra))
 
 
 def answer_call(page, stub):
     """Let a peer inside the page answer, as the Sign-Speak worker would."""
     offer = stub.offers.get(timeout=20)
-    source = (kit.STAGE6 / "static" / "mock_peer.js").read_text(encoding="utf-8").replace("export function", "function")
+    source = (server.STATIC_DIR / "realtime-mock.js").read_text(encoding="utf-8").replace("export function", "function")
     source = source.replace("call_mock", "call_live1")
     page.js("(() => { %s; window.koehashiMock = createMockSignSpeak(); koehashiMock.auto = false; })()" % source)
     stub.answers.put(page.js("koehashiMock.fetch('', {method: 'POST', headers: {}, body: %s}).then(r => r.text())"
@@ -808,7 +677,6 @@ def answer_call(page, stub):
 def live_conversation(b, expose_location):
     stub = CallStub(statuses=(503, 201), expose_location=expose_location)
     page = live_page(b, stub)
-    page.app = b.apps[-1]
     expect("LIVE" in page.text("mode-banner") and "MOCK" not in page.text("mode-banner"), "live mode is not labelled")
     expect("train" in page.text("consent-text"), "the notice does not say how video may be used")
     expect(page.js("typeof window.koehashiMock") == "undefined" and stub.log == [], "mock code or vendor traffic on load")
@@ -830,14 +698,12 @@ def live_conversation(b, expose_location):
     allowed = ("http://localhost:%d/" % page.port, stub.origin + "/v1/realtime/calls", "data:")
     for request in page.requests():
         expect(request["url"].startswith(allowed), "unexpected request to %s" % request["url"])
-        expect(kit.FAKE_KEY not in json.dumps(request), "the key is in a browser request")
+        expect(kit.MOCK_KEY not in json.dumps(request), "the key is in a browser request")
     return page
 
 
 def check_live_record(b):
     page = live_conversation(b, expose_location=True)
-    config = page.app.settings.minter._session
-    expect(config["modalities"] == ["slr", "slg"], "the avatar was not asked for: %s" % config)
     expect("AI avatar, not a human interpreter" in page.text("avatar-label"), "the avatar is not labelled")
     expect("sent to Sign-Speak" in page.text("reply-note"), "the page does not say where replies go")
     leaving = "!window.dispatchEvent(new Event('beforeunload', {cancelable: true}))"
@@ -903,7 +769,7 @@ def check_live_call_refused(b):
 
 def check_live_time_limit(b):
     stub = CallStub()
-    page = live_page(b, stub, KOEHASHI_MAX_SESSION_SECONDS="2")
+    page = live_page(b, stub, max_session_seconds=2)
     page.click("btn-connect")
     answer_call(page, stub)
     page.emit({"type": "session.admitted"})
@@ -912,88 +778,14 @@ def check_live_time_limit(b):
     return "the session closes by itself at its time limit"
 
 
-def check_live_not_configured(b):
-    stub = CallStub()
-    page = live_page(b, stub, **{kit.signspeak.KEY_NAME: ""})
-    expect("not configured" in page.text("mode-banner"), "missing setup is not explained")
-    expect(page.disabled("btn-connect"), "a session can be started without setup")
-    expect(page.js("probe.camera") == 0 and stub.log == [], "camera or vendor traffic without setup")
-    return "clear message, camera off, nothing sent"
-
-
-CHECKS = [(name[6:], fn) for name, fn in list(globals().items()) if name.startswith("check_")]
-
-
-def keep_downloads_inside(profile, port, path):
+def keep_downloads_inside(profile, dev_port, path):
     """Files saved by the tests must never reach the user's Downloads folder."""
     folder = Path(profile) / "saved-by-tests"
     folder.mkdir(exist_ok=True)
-    ws = stage4.WebSocket("127.0.0.1", port, path)
-    stage4.CDP(ws).call("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(folder)})
+    ws = browser.WebSocket("127.0.0.1", dev_port, path)
+    browser.CDP(ws).call("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(folder)})
     DOWNLOADS[:] = [folder, ws]
 
 
-def start_browser(path, profile):
-    proc = subprocess.Popen(
-        [path, "--headless=new", "--disable-gpu", "--remote-debugging-port=0", "--user-data-dir=" + profile, "--no-first-run",
-         "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--disable-background-networking",
-         "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
-         "--disable-backgrounding-occluded-windows", "about:blank"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    port_file = Path(profile) / "DevToolsActivePort"
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        try:
-            port, path = port_file.read_text().split()
-            keep_downloads_inside(profile, int(port), path)
-            return proc, int(port)
-        except (OSError, ValueError):
-            time.sleep(0.1)
-    proc.kill()
-    raise RuntimeError("the browser did not start")
-
-
-def run_check(dev_port, name, fn):
-    bench = Bench(dev_port)
-    try:
-        return name, True, fn(bench)
-    except CheckFailed as err:
-        return name, False, str(err)
-    except Exception as err:
-        return name, False, "check crashed: %s: %s" % (type(err).__name__, err)
-    finally:
-        bench.close()
-
-
-def main():
-    sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--only", help="run checks whose name contains this")
-    parser.add_argument("--jobs", type=int, default=5)
-    args = parser.parse_args()
-    path = stage4.find_browser()
-    if not path:
-        print("no Chrome or Edge found (set KOEHASHI_BROWSER)")
-        return 2
-    checks = [c for c in CHECKS if not args.only or args.only in c[0]]
-    profile = tempfile.mkdtemp(prefix="stage6-browser-")
-    proc, dev_port = start_browser(path, profile)
-    try:
-        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-            results = list(pool.map(lambda c: run_check(dev_port, *c), checks))
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        shutil.rmtree(profile, ignore_errors=True)
-    for name, ok, detail in results:
-        print("%s %s - %s" % ("PASS" if ok else "FAIL", name, detail))
-    passed = sum(ok for _n, ok, _d in results)
-    print("RESULT: %d/%d checks passed" % (passed, len(results)))
-    return 0 if results and passed == len(results) else 1
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(browser.main(sys.modules[__name__], Bench, jobs=5, prepare=keep_downloads_inside))

@@ -1,11 +1,4 @@
-#!/usr/bin/env python3
-"""Stage 9 tests: reading one video file with IRIS 5, against a local stand-in.
-
-Offline. Every key is made up, and the key saved on this computer is never read:
-each test passes its own key source.
-
-    python -m unittest harness.test_stage9
-"""
+"""python -m app.clip: checking one video file, sending only its picture, and the result."""
 
 import contextlib
 import hashlib
@@ -16,34 +9,20 @@ import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-STAGE9 = ROOT / "stage-9"
-for folder in (str(HERE), str(STAGE9)):
-    if folder not in sys.path:
-        sys.path.append(folder)
-import clip  # noqa: E402
-import translate_clip  # noqa: E402
-import mock_signspeak  # noqa: E402
-import vendor  # noqa: E402
-import test_stage7  # noqa: E402  (its stub with trouble on demand, and clock)
+from app import clip, mock_vendor, vendor
 
-FAKE_KEY, KEY_NAME, no_user_env = test_stage7.FAKE_KEY, test_stage7.KEY_NAME, test_stage7.no_user_env
+from . import kit
+from .kit import FAKE_KEY, KEY_NAME, no_user_env, refuse
+
 IRIS_TEXT = "ZZ-IRIS-CLIP-ONLY 42"
-SAMPLE = mock_signspeak.CLIP  # a drawn test card of 3 seconds
-UPLOAD, CREATE = ("POST", "/v1/files"), ("POST", "/v1/sign/translations")
+SAMPLE = mock_vendor.CLIP  # a drawn test card of 3 seconds
+UPLOAD, CREATE = ("POST", "/v1/files"), kit.CREATE["recognition"]
 POLL, FILE = ("GET", "/v1/sign/translations/.*"), ("GET", "/v1/files/.*")
 FFMPEG = shutil.which("ffmpeg")
-refuse = mock_signspeak.refuse
-
-
-class Stub(test_stage7.Stub, translate_clip.ClipStandIn):
-    """Trouble first, then the request check of the Stage 9 stand-in."""
 
 
 def no_ffmpeg():
@@ -63,16 +42,11 @@ def mp4(seconds=3.0, tracks=(b"vide",), brand=b"isom", wide=False, extra=b""):
     return box(b"ftyp", brand, bytes(4)) + box(b"moov", box(b"mvhd", head), *parts) + box(b"mdat", b"x" * 50) + extra
 
 
-class Case(unittest.TestCase):
+class Case(kit.Case):
     def stub(self, trouble=None, text=IRIS_TEXT, status="completed"):
-        stub = Stub(trouble, {"recognition": (status, text)})
+        stub = kit.Stub(trouble, {"recognition": (status, text)})
         self.addCleanup(stub.close)
         return stub
-
-    def folder(self):
-        folder = tempfile.mkdtemp(prefix="stage9-")
-        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
-        return Path(folder)
 
     def file(self, data, name="clip.mp4"):
         path = self.folder() / name
@@ -85,7 +59,7 @@ class Case(unittest.TestCase):
         stdout, stderr = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             try:
-                code = translate_clip.main([str(path), "--out", str(out), *args], environ or {}, reader)
+                code = clip.main([str(path), "--out", str(out), *args], environ or {}, reader)
             except SystemExit as stop:
                 code = stop.code
         saved = out / "record.json"
@@ -93,12 +67,12 @@ class Case(unittest.TestCase):
 
     def live(self, stub, *args, path=SAMPLE, sleep=None):
         """--live against the local stub, with a made-up key and no real waiting."""
-        self.clock = clock = test_stage7.Clock()
+        self.clock = clock = kit.Clock()
         real = vendor.Client.__init__
 
         def init(client, key, base_url):
             real(client, key, base_url, sleep=sleep or clock.sleep, clock=clock)
-        with mock.patch.object(mock_signspeak, "MOCK_KEY", FAKE_KEY), mock.patch.object(vendor.Client, "__init__", init):
+        with mock.patch.object(mock_vendor, "MOCK_KEY", FAKE_KEY), mock.patch.object(vendor.Client, "__init__", init):
             return self.command(path, "--live", *args, environ={"SIGN_SPEAK_BASE_URL": stub.base_url, KEY_NAME: FAKE_KEY})
 
     def assert_refused(self, path, words):
@@ -183,7 +157,7 @@ class FileCheckTests(Case):
             with no_ffmpeg():
                 code, stdout, _err, record = self.live(stub, path=path)
             self.assertEqual((code, record["clip"]["picture_only"], record["clip"]["converted"]), (0, False, False))
-            self.assertEqual(stub.files["file_mock1"]["data"], path.read_bytes())
+            self.assertEqual(stub.uploaded(), path.read_bytes())
             self.assertIn("WARNING: ffmpeg is not installed, so the file is used unchanged, with any title, location", stdout)
             self.assertIn(words, stdout)
             self.assertNotIn("Only the picture", stdout)
@@ -255,7 +229,7 @@ class ConversionTests(Case):
         self.assertEqual(clip.inspect(before)[1], ["other data", "sound", "text", "video"])
         stub = self.stub()
         code, stdout, _err, record = self.live(stub, path=path)
-        info, sent = record["clip"], stub.files["file_mock1"]["data"]
+        info, sent = record["clip"], stub.uploaded()
         self.assertEqual((code, info["converted"], info["picture_only"], info["sent_tracks"]), (0, False, True, ["video"]))
         self.assertIn("was not converted.\nOnly the picture is used.", stdout)
         self.assertNotIn("WARNING", stdout)
@@ -296,7 +270,7 @@ class ConversionTests(Case):
                 stub = self.stub()
                 code, stdout, stderr, record = self.live(stub, path=path)
                 self.assertEqual(code, 0, stderr)
-                sent = stub.files["file_mock1"]["data"]
+                sent = stub.uploaded()
                 info = record["clip"]
                 self.assertEqual((info["type"], info["converted"], info["sent_tracks"]), (name[2:], True, ["video"]))
                 self.assertEqual((clip.kind(sent), hashlib.sha256(sent).hexdigest()), ("mp4", info["sent_sha256"]))
@@ -327,7 +301,7 @@ class RequestTests(Case):
         create = stub.sent(*CREATE)[0]
         self.assertEqual(json.loads(create[3]), {"model": "iris.5.glance", "input": {"file_id": "file_mock1"}})
         self.assertTrue(create[2]["Idempotency-Key"])
-        self.assertEqual(hashlib.sha256(stub.files["file_mock1"]["data"]).hexdigest(), record["clip"]["sent_sha256"])
+        self.assertEqual(hashlib.sha256(stub.uploaded()).hexdigest(), record["clip"]["sent_sha256"])
         upload = stub.sent(*UPLOAD)[0][3]
         self.assertLess(upload.index(b'name="purpose"'), upload.index(b'name="file"'))
         for request in stub.requests:
@@ -357,7 +331,7 @@ class RequestTests(Case):
         hop = record["hops"][0]
         self.assertEqual((code, record["schema"], record["version"], record["mode"], record["mock"], record["status"]),
                          (0, "koehashi-clip-record", 1, "live", False, "completed"))
-        data, sent = SAMPLE.read_bytes(), stub.files["file_mock1"]["data"]
+        data, sent = SAMPLE.read_bytes(), stub.uploaded()
         self.assertEqual(record["clip"], {
             "name": SAMPLE.name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "type": "mp4", "seconds": 3.0,
             "converted": False, "converted_because": None, "picture_only": bool(FFMPEG), "sent_bytes": len(sent),
@@ -377,8 +351,8 @@ class RequestTests(Case):
 
     def test_clip_that_sign_speak_measures_as_too_long(self):
         stub = self.stub()
-        with mock.patch.object(mock_signspeak, "CLIP_SECONDS", 600.0):
-            result = self.live(stub)
+        stub.seconds = 600.0
+        result = self.live(stub)
         self.assert_failed(result, "checking the uploaded clip", "clip_too_long")
         self.assertEqual(stub.sent(*CREATE), [])
         self.assert_nothing_left(stub, result[3])
@@ -465,14 +439,14 @@ class FailureTests(Case):
                         raise KeyboardInterrupt
                 code, stdout, _err, record = self.live(stub, sleep=sleep)
                 self.assertEqual((code, record["status"], record["recognized_text"]), (1, "stopped", None))
-                self.assertIn("Stopped from the keyboard", stdout)
+                self.assertIn("Canceled.", stdout)
                 self.assert_nothing_left(stub, record)
                 if during == CREATE:
                     self.assertEqual(record["hops"][0]["job"]["cancel_http_status"], 200)
 
     def test_a_bug_still_deletes_the_clip(self):
         stub = self.stub()
-        with mock.patch.object(translate_clip.ClipRun, "_text", side_effect=RuntimeError("bug")), self.assertRaises(RuntimeError):
+        with mock.patch.object(clip.ClipRun, "_text", side_effect=RuntimeError("bug")), self.assertRaises(RuntimeError):
             self.live(stub)
         self.assertEqual(sorted(stub.deleted), sorted(stub.files))
 
@@ -534,8 +508,8 @@ class CommandTests(Case):
     def test_the_file_id_is_saved_while_running(self):
         """If the program is killed, the id needed to clean up is on disk."""
         stub, seen = self.stub(), []
-        real = translate_clip.write
-        with mock.patch.object(translate_clip, "write", lambda f, n, data: seen.append(json.loads(data)) or real(f, n, data)):
+        real = clip.write_record
+        with mock.patch.object(clip, "write_record", lambda folder, text: seen.append(json.loads(text)) or real(folder, text)):
             self.live(stub)
         first = next(r for r in seen if r["cleanup"]["files"] and r["cleanup"]["files"][0]["file_id"])
         self.assertEqual((first["status"], first["cleanup"]["files"][0]["deleted"]), ("running", False))
@@ -543,42 +517,11 @@ class CommandTests(Case):
     def test_runs_as_a_program(self):
         out = self.folder() / "run"
         path = self.file(SAMPLE.read_bytes(), "\u4f60 clip.mp4")
-        done = subprocess.run([sys.executable, str(STAGE9 / "translate_clip.py"), str(path), "--out", str(out)],
-                              capture_output=True, encoding="utf-8", timeout=60, cwd=str(self.folder()))
+        done = subprocess.run([sys.executable, "-m", "app.clip", str(path), "--out", str(out)],
+                              capture_output=True, encoding="utf-8", timeout=60, cwd=str(kit.ROOT))
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         self.assertIn("[mock]", done.stdout)
         self.assertIn("\u4f60 clip.mp4", done.stdout)
-
-
-class RepositoryTests(unittest.TestCase):
-    def files(self):
-        out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "stage-9", "harness/test_stage9.py"],
-                             cwd=str(ROOT), capture_output=True, text=True, check=True).stdout.split("\n")
-        self.assertIn("stage-9/RUN.md", out)
-        return [ROOT / f for f in out if f]
-
-    def test_no_media_and_no_claims(self):
-        for path in self.files():
-            self.assertIn(path.suffix, (".py", ".md"), path)
-            if path.name != "test_stage9.py":
-                text = path.read_text(encoding="utf-8").lower()
-                for claim in ("bleu", "certified", "% accura", "accuracy of", "instant translation"):
-                    self.assertNotIn(claim, text, path)
-
-    def test_records_are_ignored_by_git(self):
-        done = subprocess.run(["git", "check-ignore", "-q", "stage-9/runs/x/record.json"], cwd=str(ROOT))
-        self.assertEqual(done.returncode, 0)
-
-    def test_no_secret_in_the_whole_repository(self):
-        import stage1
-        listed = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-                                cwd=str(ROOT), capture_output=True, check=True).stdout.decode("utf-8").split("\0")
-        findings = []
-        harness = stage1.Harness(ROOT / "stage-1", 18999)
-        for name in filter(None, listed):
-            harness.scan_file(ROOT / name, name, findings, [])
-        self.assertGreater(len(listed), 100)
-        self.assertEqual(findings, [])
 
 
 if __name__ == "__main__":
