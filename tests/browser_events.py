@@ -25,15 +25,24 @@ class Bench(browser_pages.Bench):
         return super().app(stub, emit=bus.emit, **options)
 
     def told(self, path, wanted):
-        """Exactly these events came from the page, each as name or (name, field, value)."""
+        """Exactly these events came from the page, each as name or (name, field, value).
+
+        In any order: reports sent at almost the same time can overtake each other on their way.
+        """
+        fields = dict(w[:2] for w in wanted if not isinstance(w, str))
+
         def now():
-            return [e for e in list(self.seen) if e["event"] in events.PAGE_EVENTS and e["path"] == path]
+            return sorted(str((e["event"], fields[e["event"]], e[fields[e["event"]]]) if e["event"] in fields else e["event"])
+                          for e in list(self.seen) if e["event"] in events.PAGE_EVENTS and e["path"] == path)
         try:
             until(lambda: len(now()) >= len(wanted))
         except AssertionError:
             pass
-        got = [e["event"] if isinstance(w, str) else (e["event"], w[1], e.get(w[1])) for e, w in zip(now(), wanted)]
-        expect(got == wanted and len(now()) == len(wanted), "%s told %s" % (path, [e["event"] for e in now()]))
+        expect(now() == sorted(map(str, wanted)), "%s told %s" % (path, now()))
+
+    def heard(self, *names):
+        """Waits until the server has these events."""
+        until(lambda: set(names) <= {e["event"] for e in list(self.seen)})
 
     def realtime(self, app, **kwargs):
         return self.keep(browser_realtime.Page(self.dev_port, app.address + "/realtime", int(app.address.rpartition(":")[2]), **kwargs))
@@ -60,7 +69,7 @@ def check_turn_pages(b):
     b.told("/deaf", ["consent.given", "avatar.play", "record.start", "record.stop", "review.edit", ("approve.click", "edited", True),
                      "record.start", "record.stop", "discard.click", "record.start", "record.stop", ("approve.click", "edited", False)])
     expect("private" not in json.dumps(b.seen) and IRIS_TEXT not in json.dumps(b.seen), "text is in an event")
-    return "agreeing, recording, editing once, deciding and watching are reported in order, without text"
+    return "agreeing, recording, editing once, deciding and watching are reported, without text"
 
 
 def check_real_time_page(b):
@@ -74,6 +83,7 @@ def check_real_time_page(b):
     page.js("document.getElementById('reply-form').requestSubmit()")
     page.until("koehashiMock.received.some((e) => e.type === 'slg.render')", "no reply sent")
     page.emit({"type": "slg.render.started", "item_id": "a", "text": "Noon."}, {"type": "slg.render.done", "item_id": "a", "status": "completed"})
+    b.heard("realtime.avatar_done")  # it comes over the connection that End closes
     page.click("btn-save")
     page.click("btn-hangup")
     page.until("!document.getElementById('btn-connect').disabled", "the session did not end")
@@ -88,16 +98,16 @@ def check_real_time_page(b):
         ("realtime.session_closed", "reason", "worker_error"), ("realtime.avatar_done", "outcome", "ended")])
     expect(sum(e["event"] == "realtime.session_opened" for e in b.seen) == 2, "sessions opened")
     expect(not any(word in json.dumps(b.seen) for word in ("PRIVATE", "Noon", "Never")), "text is in an event")
-    return "session, signing, decision, reply, avatar and saving are reported in order, without text"
+    return "session, signing, decision, reply, avatar and saving are reported, without text"
 
 
 def check_closing_and_no_camera(b):
     app = b.app()
     page = b.realtime(app)
     page.connect()
-    page.click("btn-save") if not page.disabled("btn-save") else None
+    page.click("btn-save")
     page.js("location.href = 'about:blank'")
-    until(lambda: any(e["event"] == "realtime.session_closed" for e in b.seen))
+    b.told("/realtime", ["consent.given", "record.save", ("realtime.session_closed", "reason", "ended_by_user")])
     b.seen.clear()
     blocked = b.realtime(app, deny_camera=True)
     blocked.click("btn-connect")
@@ -106,7 +116,7 @@ def check_closing_and_no_camera(b):
     blocked.until("!document.getElementById('btn-connect').disabled", "no consent button")
     blocked.click("btn-connect")
     b.told("/deaf", ["consent.given", "device.failed"])
-    return "a closed page still says that its session ended; a refused camera is reported, and is not a session"
+    return "a closed page still reports the saved record and the end of its session; a refused camera is reported, and is not a session"
 
 
 def check_strangers(b):
