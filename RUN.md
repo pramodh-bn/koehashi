@@ -88,25 +88,25 @@ Stop after the same failure happens twice.
 
 ## Hosting on Railway
 
-The `Dockerfile` runs the web server on any container host. These steps are for [Railway](https://railway.com). The app was deployed there on 2026-12-29 in mock mode, with an access code and without a Sign-Speak key. The health check, the access code and the home page worked. Live mode has not been run there.
+The `Dockerfile` runs the web server on any container host. These steps are for [Railway](https://railway.com). The app runs there in mock mode, without a Sign-Speak key, so it cannot spend credit. **Since 2026-12-30 it is open to the public, without an access code**, and each visitor has their own conversation. After deployment, the home page, the separate conversations setting, the request limit and the events in the log were checked. Live mode has not been run there.
 
 1. Create a service from this repository and choose the branch. Railway finds the `Dockerfile` by itself. No Railway configuration file is needed.
 2. In **Variables**, set:
    - `KOEHASHI_MODE` to `mock`
-   - `KOEHASHI_ACCESS_CODE` to a code of at least 8 characters. Everyone must enter it before they see anything. Give it only to people who may take part, and do not put it in the repository.
+   - `KOEHASHI_ACCESS_CODE` only if the server should not be open to everyone. It needs at least 8 characters, and everyone must enter it before they see anything. Give it only to people who may take part, and do not put it in the repository. Live mode on a public address always needs one.
 3. In **Settings**, generate a public domain, set the health check path to `/health`, and keep **one replica**. The conversations are in the server's memory, and a second replica would not know them.
 4. Deploy again, so that the server learns its public name from `RAILWAY_PUBLIC_DOMAIN`. With your own domain, set `KOEHASHI_ALLOWED_HOST` to it.
-5. Open the HTTPS address, enter the code, and check that the banner says **MOCK MODE**.
+5. Open the HTTPS address, enter the code if you set one, and check that the banner says **MOCK MODE**.
 
 What to know about a hosted server:
 
-- **Each visitor has their own conversation.** A random cookie tells browsers apart, so strangers do not see each other's text or wait for each other. Both pages must be open in **the same browser**. For one conversation on two devices, set `KOEHASHI_VISITORS` to `shared`; then everyone who can open the server shares it.
+- **Each visitor has their own conversation**, unless you change it. A random cookie tells browsers apart, so strangers do not see each other's text or wait for each other. Both pages must be open in **the same browser**. For a demo on two devices, set `KOEHASHI_VISITORS` to `shared`. Then everyone who can open the server shares one conversation, so set an access code as well, or strangers can read it and take part.
 - A conversation is dropped after 30 minutes without an open page. There can be 200 at a time. In mock mode, their text is never saved. Live turns and sessions are counted for the whole server, not for each visitor.
 - Without the cookie, a visitor can look at the pages but not start a turn, and the page says why.
 - **One network address may make 120 requests a minute.** More are refused with status 429 until the minute is over. `/state/speaker`, `/state/deaf` and `/health` are not counted, because open pages ask for the state more than twice a second. Opening a page takes about 7 requests. People behind one address, such as in an office, share the limit; raise `KOEHASHI_MAX_REQUESTS` for them.
 - Railway names the visitor's address in the header `X-Real-IP`, and the server uses it there by itself. Behind another proxy, set `KOEHASHI_CLIENT_IP_HEADER`, but only to a header that the proxy always overwrites. Otherwise anyone can get around the limit by sending it.
 - The events of the server are in its log. `railway logs` shows them, and [the summary](#events) can read a saved log.
-- A restart or a new deployment ends all conversations, removes the records and events saved on the server, and asks everyone for the code again.
+- A restart or a new deployment ends all conversations, removes the records and events saved on the server, and asks everyone for the access code again, if there is one.
 - In mock mode, recordings from the two pages go to that server, stay in memory and are dropped. On the real-time page, the camera picture does not leave the browser.
 - Live mode on a public address needs `KOEHASHI_MODE=live`, the key as a secret variable, and an access code; without a code, the server refuses to start. Every person with the code can then spend credit, up to the limits. Also set `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` to `90`, so that a stopping server has time to delete open uploads. Do this only after a decision of the account owner.
 
@@ -210,7 +210,7 @@ Every line has `schema` (`koehashi-event`), `v` (1), `seq` (1, 2, 3… in one ru
 | Event | Fields | When |
 | --- | --- | --- |
 | `server.start` | limits, `access_code` and `separate_visitors` (yes or no) | The server is ready |
-| `page.view` | `path` | A page was opened, after the access code |
+| `page.view` | `path` | A page was opened, after the access code if there is one |
 | `login.ok`, `login.fail` | | An access code was tried |
 | `turn.received` | `side`, `bytes` | A recording arrived |
 | `reply.sent` | `chars` | The hearing person's words reached the Deaf page |

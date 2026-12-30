@@ -20,6 +20,8 @@ python -m app.server
 
 Open <http://localhost:8100/>. This is **mock mode**: a stand-in on your computer plays Sign-Speak, answers with fixed samples marked as mock, recognizes and signs nothing, and costs nothing. [RUN.md](RUN.md) explains live mode, hosting, settings, costs and tests.
 
+There is also a public copy in mock mode, open to anyone without an access code. It has no Sign-Speak key, so nothing done there is recognized, signed or charged. Each visitor has their own conversation.
+
 ## What has been seen live
 
 **The combined app has read two prerecorded clips live. There is no result from a live signer yet.** One went through its clip command, and one through its real-time page, played into a virtual camera. IRIS 5 returned "Hello! Hello!" for a sign said to mean "hello", and "Thank you for listening." for a clip whose English is the same. **The avatar on its real-time page and its two turn pages have not been run live yet.** [RUN.md](RUN.md#live-checks-of-the-combined-app) has the details.
