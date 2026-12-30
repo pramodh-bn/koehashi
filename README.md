@@ -22,7 +22,9 @@ Open <http://localhost:8100/>. This is **mock mode**: a stand-in on your compute
 
 ## What has been seen live
 
-All of this is from 2026-12-29, before the code was brought together in one tree. **The combined app has only been tested offline so far; a live check is still to come.**
+**The combined app has read one video file live. Its two pages and its real-time page have not been run live yet.** On 2026-12-29, its clip command sent "Hello1", a sign said to mean "hello", and IRIS 5 returned "Hello! Hello!". The upload was deleted afterwards. [RUN.md](RUN.md#one-clip-with-the-combined-app) has the details.
+
+The other results are from the same day, from the separate programs that came before the combined app:
 
 - **Turns on two pages:** one session, with one person using both pages. All four recordings came back as text. Of the two signed ones, the signer reported one match and one that was only partly right. A signed turn took 13 to 17 seconds.
 - **Real time:** two recorded sessions returned text for five recordings, 1 to 3 seconds after Stop. The signer approved four and discarded one, but what they meant to sign has not been confirmed, and one approved text makes little sense. In an earlier session, the signer reported that the text did not match. Sign-Speak reported that the avatar signed one reply; nobody has confirmed yet that it was seen.

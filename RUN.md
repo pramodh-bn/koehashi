@@ -87,7 +87,7 @@ Stop after the same failure happens twice.
 
 ## Hosting on Railway
 
-The `Dockerfile` runs the web server on any container host. These steps are for [Railway](https://railway.com). **They have not been carried out yet**; the image has been built and run on a local computer only.
+The `Dockerfile` runs the web server on any container host. These steps are for [Railway](https://railway.com). The app was deployed there on 2026-12-29 in mock mode, with an access code and without a Sign-Speak key. The health check, the access code and the home page worked. Live mode has not been run there.
 
 1. Create a service from this repository and choose the branch. Railway finds the `Dockerfile` by itself. No Railway configuration file is needed.
 2. In **Variables**, set:
@@ -156,7 +156,7 @@ The first command is mock mode: the clip is checked but not read, and the text i
 
 ### What IRIS 5 returned for six clips
 
-Each was sent once, on 2026-12-29, for about $0.07 in total. All uploads were deleted.
+Each was sent once, on 2026-12-29, for about $0.07 in total. All uploads were deleted. These runs used the earlier separate clip program.
 
 | Clip | Claimed meaning | IRIS 5 returned | Compared | Relative score |
 | --- | --- | --- | --- | --- |
@@ -171,6 +171,10 @@ Each was sent once, on 2026-12-29, for about $0.07 in total. All uploads were de
 - Commons 1 scored 0.985 with parts missing. That is why the signer must approve the text before anyone relies on it.
 - Six clips do not measure how well IRIS 5 understands signing. The claimed meanings come from file names and descriptions, and nobody fluent has checked the comparison.
 - Before showing a demo clip anywhere, confirm its source and license. With a Commons clip, name the author and license and say that it was converted: "ASL BOOK" by Richard Goodrow (CC BY 3.0), "Hello1" by E5SUON (CC BY-SA 3.0), "About- General sign" by Underresearched (CC BY-SA 3.0).
+
+### One clip with the combined app
+
+Later on 2026-12-29, `python -m app.clip` sent Commons 2 ("Hello1") once more, to check that the combined app works live. IRIS 5 again returned "Hello! Hello!", with a relative score of 0.973. Sign-Speak billed 2.32 seconds, which is an estimated $0.0048, and the upload was deleted. This shows that the command works, not how well IRIS 5 understands signing.
 
 ## What is saved, and what is deleted
 
@@ -192,7 +196,7 @@ Each was sent once, on 2026-12-29, for about $0.07 in total. All uploads were de
 
 ## Limits
 
-- **This combined app has only been tested offline.** A live check is still to come. The live results above and in the [README](README.md) come from the earlier separate programs.
+- **The two pages and the real-time page of this combined app have not been run live yet.** Only its clip command has, [with one clip](#one-clip-with-the-combined-app). The other live results above and in the [README](README.md) come from the earlier separate programs.
 - A server holds one conversation, shared by everyone who can open it.
 - The two pages are turn-based: each turn waits for Sign-Speak. The real-time page has no speech input; the hearing person types.
 - The avatar is AI, not a human interpreter. No signer has checked its signing, and nobody approves it before it is shown.
