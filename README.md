@@ -8,6 +8,7 @@ Built for the Sign-Speak IRIS 5 Hackathon.
 
 - **Take turns on two pages.** The hearing person speaks on one page, and an AI avatar signs the text on the other. The Deaf person signs to the camera, checks the text and approves it, and a voice says it on the hearing page.
 - **Sit at one screen, in real time.** IRIS 5 reads the signing over a live connection while the camera is on. The signer still approves the text. The hearing person types a reply, and the avatar signs it.
+- **Change a delivery: Koehashi Assist.** A Deaf customer moves a delivery at a simulated service desk, by signing or typing. They correct the text before the desk sees it, and confirm the exact time before anything is booked. Every booking is made up. A replay, labeled as one, shows how a wrong day is corrected.
 - **Read a video file.** One command sends one short clip to IRIS 5 and prints exactly what comes back.
 
 ## Try it
@@ -24,7 +25,7 @@ There is also a public copy in mock mode, open to anyone without an access code.
 
 ## What has been seen live
 
-**The combined app has read two prerecorded clips live. There is no result from a live signer yet.** One went through its clip command, and one through its real-time page, played into a virtual camera. IRIS 5 returned "Hello! Hello!" for a sign said to mean "hello", and "Thank you for listening." for a clip whose English is the same. **The avatar on its real-time page and its two turn pages have not been run live yet.** [RUN.md](RUN.md#live-checks-of-the-combined-app) has the details.
+**The combined app has read two prerecorded clips live. There is no result from a live signer yet.** One went through its clip command, and one through its real-time page, played into a virtual camera. IRIS 5 returned "Hello! Hello!" for a sign said to mean "hello", and "Thank you for listening." for a clip whose English is the same. **The avatar on its real-time page, its two turn pages and Koehashi Assist have not been run live yet.** [RUN.md](RUN.md#live-checks-of-the-combined-app) has the details.
 
 The other results are from 2026-12-29, from the separate programs that came before the combined app:
 
@@ -39,6 +40,7 @@ This is far too little to say how well IRIS 5 understands signing, and we make n
 - The avatar is AI, not a human interpreter. No fluent signer has checked its signing.
 - Every step can be wrong. The relative score that Sign-Speak returns does not say whether the text is right.
 - On your own computer, a server holds **one conversation, shared by everyone who can open it**. A public server keeps **one for each browser**, so there both pages must be open in the same browser. Nobody can invite another device yet.
+- The desk of Koehashi Assist is simulated and knows one order, one day and two times. Its replies are text; no ASL clips of them exist yet.
 - It is a prototype. Do not use it where a mistake could hurt someone, such as in medical or legal situations.
 
 ## Privacy

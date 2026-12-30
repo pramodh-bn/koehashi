@@ -44,6 +44,22 @@ Open **Real-time signing on one page**.
 4. Type a reply on the hearing side and press **Send reply**. The text appears at once, and the avatar signs it. Try **Stop the avatar** and **Sign it again**. A new reply replaces the one being signed.
 5. **End session**, then **Save session record**. This record exists only in the page until you save it.
 
+### Change a delivery: Koehashi Assist
+
+Open <http://localhost:8100/assist>, or use the link on the real-time page. A customer moves Order 4821 to Saturday at a **simulated** delivery desk. Nothing real is booked.
+
+1. Press **REPLAY** and then **Next step** for a written demonstration. The first text says Sunday on purpose, and the customer corrects it. The replay uses no camera and no recognition.
+2. For your own turn, press **I agree — start camera**, **Start signing** and **Stop signing**, or press **Type instead**. In mock mode, a fixed sample marked `[MOCK]` appears whatever you sign.
+3. Check the text on the card. You can edit it, sign again, clear it and type, or cancel it. The desk gets it only when you press **Approve and send**. If you change an approved answer, the desk's reply to it is taken back.
+4. Choose one of the two times in the same way, or with its button. Check the exact time and press **Confirm this time**. Only then does the demo booking change, once.
+5. **Start over** brings back the first booking and ends the session.
+
+The desk follows fixed rules in `app/assist/desk.js`. It never guesses: a day other than Saturday is not available, and an answer that is unclear, says "not", or fits both times is asked again. An approved "yes" does not book anything; the button does.
+
+In live mode, the page opens the same kind of real-time session as the real-time page, with the same costs and limits. If recognition fails, the page says so and offers typing. It never switches to samples or to the replay. **This page has not been run live yet.**
+
+**ASL clips for the desk's 12 replies.** None exists yet, so every reply is text with the note "ASL clip pending fluent review". To add one, put `KEY.mp4` in `app/assist/clips/`, which Git ignores. After a fluent signer has checked that it says exactly the sentence in `app/assist/clips.js`, set its `status` there to `reviewed` and fill in `reviewer`, `reviewed_at` and `sha256`. If the review, the sentence, the file name or the file does not match, the page shows only the text, never another clip. Because Git ignores the folder, a copy that is deployed from the repository has no clips.
+
 ## Live mode
 
 Live mode uses Sign-Speak credit. Run it only when the owner of the account has approved it and the people on camera and microphone have agreed.
@@ -225,8 +241,9 @@ Every line has `schema` (`koehashi-event`), `v` (1), `seq` (1, 2, 3… in one ru
 | `clip.run` | `outcome`, `relative_score`, `billed_seconds`, `cost_usd` | The clip command finished |
 | `consent.given`, `device.failed`, `record.start`, `record.stop`, `review.edit`, `approve.click` (`edited`), `discard.click`, `reply.click` (`chars`), `avatar.play`, `session.end`, `record.save` | `path` | Reported by a page |
 | `realtime.session_closed` (`reason`), `realtime.avatar_requested`, `realtime.avatar_done` (`outcome`) | `path` | Reported by the real-time page, because its video does not pass through this server |
+| `assist.view`, `assist.recognized`, `assist.edit`, `assist.resign`, `assist.type`, `assist.cancel`, `assist.approve` (`edited`, `source`), `assist.clarify` (`reply`), `assist.offer`, `assist.slot_selected` (`slot`), `assist.confirm` (`slot`), `assist.receipt` (`slot`), `assist.reset`, `assist.replay_started`, `assist.clip_play` (`reply`), `assist.clip_fallback` (`reply`, `why`), `assist.error` (`reason`) | `path` | Reported by the Assist page. `reply` is the name of a desk sentence. The steps inside a replay are not reported |
 
-Pages report to `POST /events`, which accepts only the events in the last two rows. A visitor with technical skill could send false ones, so trust the server's own events more.
+Pages report to `POST /events`, which accepts only the events in the last three rows. A visitor with technical skill could send false ones, so trust the server's own events more.
 
 ```
 python -m app.events_summary runs/2026-12-30/events.jsonl
@@ -246,6 +263,7 @@ This prints the counts, the errors, and a funnel from opening a page to replying
 
 ## Limits
 
+- **The Assist page has not been run live yet**, and its desk, order and bookings are made up. It understands only a few ways to say each thing and asks again otherwise. No fluent signer has checked its wording or its flow.
 - **The two turn pages of this combined app and the avatar on its real-time page have not been run live yet.** Its clip command and the recognition on its real-time page have, [with one prerecorded clip each](#live-checks-of-the-combined-app). The other live results above and in the [README](README.md) come from the earlier separate programs.
 - With separate visitors, both pages must be open in the same browser, and nobody can invite another device.
 - The limit on requests does not stop an attack from many addresses, and large uploads from many people at once can use up the memory of a small server.
@@ -274,10 +292,13 @@ python -m unittest tests.test_server
 python -m unittest tests.test_repository
 python -m unittest tests.test_events
 python -m unittest tests.test_public
+python -m unittest tests.test_assist
 node --test tests/realtime_state.test.mjs
+node --test tests/assist.test.mjs
 python -m tests.browser_pages
 python -m tests.browser_realtime
 python -m tests.browser_events
+python -m tests.browser_assist
 ```
 
-The browser checks need Edge or Chrome and use a fake camera and microphone. Some clip tests need ffmpeg, and the rules of the real-time page need Node. What is missing is skipped.
+The browser checks need Edge or Chrome and use a fake camera and microphone. Some clip tests need ffmpeg, and the rules of the real-time and Assist pages need Node. What is missing is skipped.

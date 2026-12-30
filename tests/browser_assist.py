@@ -262,7 +262,11 @@ def check_a_reviewed_clip_plays(b):
     page.until("document.querySelectorAll('#says video').length === 2", "no clips for the offers")
     page.until("document.querySelector('#says video').currentTime > 0", "the first does not play")
     expect(page.js("document.querySelectorAll('#says video')[1].paused"), "two clips play at once")
-    return "with its label and its text, one at a time"
+    page.cdp.call("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]})
+    page.click("btn-reset")
+    page.until("document.querySelector('#says video') && document.querySelector('#says video').readyState > 1", "no greeting after starting over")
+    expect(page.js("document.querySelector('#says video').paused && document.querySelector('#says video').controls"), "it moves by itself although less motion is wanted")
+    return "with its label and its text, one at a time, and only on request if less motion is wanted"
 
 
 def check_a_clip_that_does_not_match_is_never_shown(b):

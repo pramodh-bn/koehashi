@@ -60,7 +60,7 @@ function read(text) {
   s = s.replace(new RegExp(`\\b${MONTH}\\.? (?:the )?(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,? (20\\d\\d))?`, 'g'), (all, m, d, y) => date(m, d, y));
   s = s.replace(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)? (?:of )?${MONTH}\\b(?:,? (20\\d\\d))?`, 'g'), (all, d, m, y) => date(m, d, y));
   s = s.replace(/\b(\d{1,2})\/(\d{1,2})(?:\/((?:20)?\d\d))?\b/g, (all, m, d, y) => (Number(m) === 1 ? day(d, y) : ' <other> '));
-  s = s.replace(/\bsaturday\b/g, ' <sat> ').replace(/\b(monday|tuesday|thursday|friday|sunday|tomorrow)\b/g, ' <other> ')
+  s = s.replace(/\bsaturday( the 2nd)?\b/g, ' <sat> ').replace(/\b(monday|tuesday|thursday|friday|sunday|tomorrow)\b/g, ' <other> ')
     .replace(/\b(wednesday|today)('s)?\b/g, ' <today> ')
     .replace(/\b(from|my|the) +<today>( +<today>)*(?= +(to|delivery|package|parcel|order)\b)/g, ' <old> ').replace(/<today>/g, ' <other> ');
   // slots
@@ -92,7 +92,8 @@ const clauses = (s) => s.split(/[.;!?]|\bso\b|\bplease\b|\bbut\b/);
 function dayIn(s) {
   const named = ['sat', 'other'].filter((mark) => has(s, mark));
   const inClause = clauses(s).some((c) => NOT.test(c) && (has(c, 'sat') || has(c, 'other')));
-  if (!named.length) return /\d(st|nd|rd|th)\b/.test(s) ? 'unclear' : null;
+  if (/\d(st|nd|rd|th)\b/.test(s)) return 'unclear'; // a day of which month?
+  if (!named.length) return null;
   const others = s.match(/<other>/g) || [];
   return named.length > 1 || inClause || UNSURE.test(s) || others.length > 1 ? 'unclear' : named[0];
 }

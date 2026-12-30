@@ -27,7 +27,7 @@ test('the slots and the booking are exact', () => {
 test('a change to Saturday brings the offer', () => {
   for (const text of ['I want to change my delivery to Saturday.', 'Please reschedule to Saturday', 'change delivery saturday',
     'Can you move my package from Wednesday to Saturday?', 'Move order 4821 to January 2', 'I will not be home. Please change my delivery to Saturday.',
-    'I need it on Saturday.', 'Saturday, please', '[MOCK] I want to change my delivery to Saturday.', 'Change my delivery to Saturday, January 2, 2027.',
+    'I need it on Saturday.', 'Saturday, please', '[MOCK] I want to change my delivery to Saturday.', 'Change my delivery to Saturday, January 2, 2027.', 'Change my delivery to Saturday the 2nd',
     'CHANGE MY DELIVERY TO SATURDAY AT 5 PM']) assert.equal(answer(text), 'offer', text);
 });
 
@@ -45,6 +45,7 @@ test('no day or an unclear day is asked again', () => {
   for (const text of ['I want to change my delivery.', 'Reschedule please', 'I need a different day', 'Change my delivery to Saturday or Sunday',
     'Change my delivery, not Saturday', 'I do not want Saturday, change it to Sunday', 'Change my delivery to next Saturday', 'Change it to next week',
     'maybe change my delivery to Saturday', 'change my delivery before Saturday', 'Change my delivery to Saturday January 9',
+    'Change my delivery to Saturday the 9th', 'Change my delivery to Saturday but not the 2nd', 'Change my delivery to the 2nd or Saturday',
     'change my delivery to the 2nd', "I can't do Saturday, please change my delivery"]) assert.equal(answer(text), 'clarify_day', text);
 });
 
@@ -72,6 +73,33 @@ test('an unclear or negated selection is asked again', () => {
   }
   assert.equal(answer('Sunday morning', 'choose'), 'day_unavailable');
   assert.deepEqual(say(offered(), 'Saturday').desk.says, ['clarify_choice', ...OFFERS]);
+});
+
+test('no mix of phrases makes the desk pick something that was not said', () => {
+  const days = ['', 'Saturday', 'Sunday', 'January 2', 'January 3', 'next Saturday', 'Wednesday', 'the 9th'];
+  const times = ['', 'morning', 'afternoon', '9 AM', '2 PM', '9 PM', '3 PM', 'option one', 'option two', 'option three', '9 to 11', '2 to 4'];
+  const against = /\b(not|no|never|except|maybe|Sunday|Wednesday|January 3|next|9th|9 PM|3 PM|three)\b|can't/;
+  let selected = 0;
+  for (const start of ['', 'not ', "I can't do ", 'maybe ', 'no ', 'never ', 'except ']) {
+    for (const day of days) for (const time of times) for (const link of [' ', ' or ', ', not ', ' and ', ' instead of ', ' but not ']) {
+      for (const end of ['', 'Saturday', 'Sunday', 'morning', 'afternoon']) {
+        const text = `${start}${day} ${time}${end && link}${end}`;
+        const reply = desk.understand(text, 'choose');
+        if (reply.kind !== 'slot') continue;
+        selected += 1;
+        const named = [/morning|9 AM|option one|9 to 11/.test(text), /afternoon|2 PM|option two|2 to 4/.test(text)];
+        assert.deepEqual(named, [reply.slot === 1, reply.slot === 2], text);
+        assert.doesNotMatch(text, against);
+      }
+    }
+    for (const day of days) for (const link of [' or ', ', not ', ' instead of ', ' but not ']) for (const end of days) {
+      const text = `${start}change my delivery to ${day}${end && link}${end}`;
+      if (desk.understand(text, 'request').kind !== 'offer') continue;
+      assert.match(text, /Saturday|January 2/);
+      assert.doesNotMatch(text, against);
+    }
+  }
+  assert.ok(selected > 50);
 });
 
 test('an approved yes points at the Confirm button and books nothing', () => {
