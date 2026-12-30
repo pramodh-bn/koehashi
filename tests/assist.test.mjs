@@ -141,7 +141,7 @@ test('blank text cannot be approved, and an empty result asks to try again', () 
 });
 
 test('editing, signing again, typing or canceling after approval takes the answer back', () => {
-  for (const [name, change] of [['edit', (s) => f.edit(s, 'Saturday morning')], ['resign', f.resign], ['retype', f.retype], ['cancel', f.cancel],
+  for (const [name, change] of [['edit', (s) => f.edit(s, 'Saturday morning')], ['resign', f.resign], ['cancel', f.cancel],
     ['begin', f.begin], ['type', f.type]]) {
     const s = change(chosen());
     assert.deepEqual([s.desk, s.booking, s.receipt], [offered().desk, desk.BOOKING, null], name);
@@ -149,7 +149,7 @@ test('editing, signing again, typing or canceling after approval takes the answe
     assert.equal(f.confirm(s), s, name);
   }
   assert.equal(f.resign(chosen()).card, null);
-  assert.equal(f.retype(chosen()).card.text, '');
+  assert.equal(f.type(chosen()).card.text, '');
   assert.equal(f.edit(chosen(), 'Saturday afternoon').card.approved, true); // the same words are no edit
 });
 
@@ -214,7 +214,7 @@ test('the receipt matches the slot, and the booking changes only then', () => {
 
 test('confirming twice books once, and nothing changes afterwards', () => {
   const done = f.confirm(chosen());
-  for (const again of [f.confirm, f.begin, f.type, f.resign, f.retype, f.cancel, f.approve, (s) => f.select(s, 1), (s) => f.edit(s, 'x'),
+  for (const again of [f.confirm, f.begin, f.type, f.resign, f.cancel, f.approve, (s) => f.select(s, 1), (s) => f.edit(s, 'x'),
     (s) => f.recognized(s, 'Saturday morning'), f.next]) assert.equal(again(done), done);
 });
 

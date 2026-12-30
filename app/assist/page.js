@@ -40,7 +40,8 @@ function statusNow() {
     default:
   }
   if (desk.stage === 'review') return ['Your check', 'busy', 'Check the time, then confirm it.'];
-  const how = signing && signing.isReady ? 'Press “Start signing”, or type.' : 'Start the camera to sign, or type.';
+  const sign = card ? 'Sign your next answer' : 'Start signing';
+  const how = signing && signing.isReady ? `Press “${sign}”, or type.` : 'Start the camera to sign, or type.';
   return desk.stage === 'choose' ? ['Your turn', 'good', `Choose a time. ${how}`] : ['Your turn', 'good', `Say what you need. ${how}`];
 }
 
@@ -137,10 +138,12 @@ function renderCamera({ desk }) {
   $('stage').hidden = !signing || !signing.isOpen;
   $('btn-connect').disabled = !signing || signing.isOpen;
   $('btn-hangup').disabled = !signing || !signing.isOpen;
-  const pending = !!state.card && !state.card.approved;
-  $('btn-start').disabled = !signing || !signing.isReady || pending;
+  // With an approved card, these would replace that answer. "Sign again" and "Clear and type" say so.
+  $('btn-start').disabled = !signing || !signing.isReady || !!state.card;
   $('btn-stop').disabled = phase !== 'signing';
-  $('btn-type').disabled = !config || pending || (signing && signing.isBusy);
+  $('btn-type').disabled = !config || !!state.card || (signing && signing.isBusy);
+  $('answer').hidden = !!replay || !state.card || !state.card.approved;
+  $('btn-next-sign').disabled = !signing || !signing.isReady;
   $('interim-box').hidden = phase !== 'signing' && phase !== 'finishing';
   setText('interim', signing ? signing.interim : '');
 }
@@ -185,7 +188,7 @@ function update(next, focus = []) {
   render();
   const active = document.activeElement;
   if (active && active !== document.body && usable(active) && !focus.force) return;
-  const target = [...focus, 'btn-stop', 'btn-start', 'btn-connect', 'btn-type', 'btn-reset'].map($).find(usable);
+  const target = [...focus, 'btn-stop', 'btn-start', 'btn-next-sign', 'btn-connect', 'btn-type', 'btn-reset'].map($).find(usable);
   if (target) target.focus();
 }
 const to = (...ids) => Object.assign(ids, { force: true });
@@ -227,9 +230,14 @@ function confirm() {
   track('assist.receipt', { slot });
 }
 
-function startSigning() {
+function startSigning(from = state) {
   problem = '';
-  if (signing.start()) update(flow.begin(state));
+  if (signing.start()) update(flow.begin(from));
+}
+
+function typeAnswer(from = state) {
+  track('assist.type');
+  update(flow.type(from), to('review-draft'));
 }
 
 function signAgain() {
@@ -319,13 +327,15 @@ function listen() {
   const on = (id, action) => $(id).addEventListener('click', action);
   on('btn-connect', () => { problem = ''; signing.connect(); });
   on('btn-hangup', () => { track('session.end'); signing.close(); update(flow.stopped(state)); });
-  on('btn-start', startSigning);
+  on('btn-start', () => startSigning());
+  on('btn-next-sign', () => startSigning(flow.next(state)));
+  on('btn-next-type', () => typeAnswer(flow.next(state)));
   on('btn-stop', () => signing.stop());
-  on('btn-type', () => { track('assist.type'); update(flow.type(state), to('review-draft')); });
+  on('btn-type', () => typeAnswer());
   on('btn-approve', approve);
   on('btn-edit', () => { const e = $('review-draft'); e.focus(); e.setSelectionRange(e.value.length, e.value.length); });
   on('btn-resign', signAgain);
-  on('btn-retype', () => { track('assist.type'); update(flow.retype(state), to('review-draft')); });
+  on('btn-retype', () => typeAnswer());
   on('btn-cancel', () => { track('assist.cancel'); update(flow.cancel(state)); });
   on('btn-slot-1', () => select(1));
   on('btn-slot-2', () => select(2));

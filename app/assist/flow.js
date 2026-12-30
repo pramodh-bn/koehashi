@@ -28,13 +28,20 @@ export const canConfirm = (state) => !isOpen(state) && state.desk.stage === 'rev
 
 const takeBack = (state) => (state.card && state.card.approved ? { ...state, desk: state.before, before: null } : state);
 
-// A new answer. The one before it stays with the desk.
-export const begin = (state) => (over(state) ? state : { ...state, card: null, before: null, signing: true });
+const unselect = (state) => (state.desk.stage === 'review'
+  ? { ...state, desk: { ...state.desk, stage: 'choose', says: OFFERS, selected: null } } : state);
+
+// Leaves the approved answer with the desk and makes room for the next one.
+export const next = (state) => (!over(state) && state.card && state.card.approved ? { ...state, card: null, before: null } : state);
+
+// Signing or typing. While an approved answer is on the card, this replaces it.
+export const begin = (state) => (over(state) ? state : { ...takeBack(state), card: null, signing: true });
 export const type = (state) => (over(state) ? state
-  : { ...state, before: null, signing: false, card: { text: '', raw: null, approved: false } });
+  : { ...takeBack(state), signing: false, card: { text: '', raw: null, approved: false } });
 
 // Signing ended without a result, for example because the connection was lost.
-export const stopped = (state) => (state.signing ? { ...state, signing: false } : state);
+// The customer wanted to say something else, so an earlier selection no longer counts.
+export const stopped = (state) => (state.signing ? { ...unselect(state), signing: false } : state);
 
 export function recognized(state, text) {
   if (over(state) || !state.signing) return state;
@@ -49,9 +56,8 @@ export function edit(state, text) {
   if (over(state) || !state.card || state.card.text === text) return state;
   return { ...takeBack(state), card: { ...state.card, text, approved: false } };
 }
-export const resign = (state) => (over(state) ? state : { ...takeBack(state), card: null, signing: false });
-export const cancel = resign;
-export const retype = (state) => (over(state) ? state : type(takeBack(state)));
+export const cancel = (state) => (over(state) ? state : { ...takeBack(state), card: null, signing: false });
+export const resign = (state) => (over(state) ? state : unselect(cancel(state)));
 
 function answered(desk, reply) {
   switch (reply.kind) {

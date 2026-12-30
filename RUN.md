@@ -50,8 +50,8 @@ Open <http://localhost:8100/assist>, or use the link on the real-time page. A cu
 
 1. Press **REPLAY** and then **Next step** for a written demonstration. The first text says Sunday on purpose, and the customer corrects it. The replay uses no camera and no recognition.
 2. For your own turn, press **I agree — start camera**, **Start signing** and **Stop signing**, or press **Type instead**. In mock mode, a fixed sample marked `[MOCK]` appears whatever you sign.
-3. Check the text on the card. You can edit it, sign again, clear it and type, or cancel it. The desk gets it only when you press **Approve and send**. If you change an approved answer, the desk's reply to it is taken back.
-4. Choose one of the two times in the same way, or with its button. Check the exact time and press **Confirm this time**. Only then does the demo booking change, once.
+3. Check the text on the card. You can edit it, sign again, clear it and type, or cancel it. The desk gets it only when you press **Approve and send**. If you edit, clear, cancel or sign again an approved answer, the desk's reply to it and the selected time are taken back.
+4. Choose one of the two times with **Sign your next answer** or **Type your next answer**, or with its button. If signing fails after you selected a time, select it again. Check the exact time and press **Confirm this time**. Only then does the demo booking change, once.
 5. **Start over** brings back the first booking and ends the session.
 
 The desk follows fixed rules in `app/assist/desk.js`. It never guesses: a day other than Saturday is not available, and an answer that is unclear, says "not", or fits both times is asked again. An approved "yes" does not book anything; the button does.
