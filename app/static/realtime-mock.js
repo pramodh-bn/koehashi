@@ -31,7 +31,8 @@ function testPicture() {
   return picture;
 }
 
-export function createMockSignSpeak({ avatar = true } = {}) {
+// line(n): the made-up text of the n-th recording.
+export function createMockSignSpeak({ avatar = true, line: lineOf = (n) => LINES[n % LINES.length] } = {}) {
   const mock = {
     auto: true, // tests set this to false and send their own events
     offers: [], // SDP offers received
@@ -85,7 +86,7 @@ export function createMockSignSpeak({ avatar = true } = {}) {
   function onClientEvent(event) {
     mock.received.push(event);
     if (!mock.auto) return;
-    const line = LINES[count % LINES.length];
+    const line = lineOf(count);
     const item = `item_mock_${count}`;
     if (event.type === 'slg.render') {
       const sentences = event.text.match(/[^.!?]+[.!?]*/g) || [event.text];

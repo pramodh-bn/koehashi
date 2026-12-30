@@ -1,0 +1,30 @@
+/* What only the Assist page needs, on top of app.css. */
+html { scroll-padding-top: 9rem; }
+.top { position: sticky; top: 0; z-index: 1; }
+.top .topbar { position: static; }
+.simulated { margin: 0; padding: 0.5rem max(1rem, 50vw - 35rem); font-size: 0.9375rem; line-height: 1.35; font-weight: 600; color: #fff; background: #3b0764; }
+.banner.replay, .badge.replay { color: #581c87; background: #faf5ff; border-color: #7e22ce; }
+.banner.replay { border: 3px dashed #7e22ce; font-weight: 700; }
+.badge.replay::before { border-radius: 0; }
+.replay-box { margin-top: 1rem; border: 3px dashed #7e22ce; }
+.replay-box h2 { color: #581c87; }
+.booking { padding: 1rem; background: var(--soft); border-radius: var(--round); }
+.booking h3 { margin-top: 0; }
+.booking p { margin: 0; font-size: 1.125rem; font-weight: 600; }
+.review textarea { font-size: 1.625rem; line-height: 1.4; }
+.review-state { margin: 0.75rem 0; font-weight: 600; }
+.says { margin: 0; padding: 0; list-style: none; }
+.says li { padding: 0.75rem 0; border-bottom: 1px solid var(--line); }
+.says .line { margin: 0; font-size: 1.5rem; line-height: 1.4; font-weight: 500; }
+.says video { max-height: 20rem; margin: 0.75rem 0 0.25rem; }
+.slots button { flex: 1 1 14rem; padding: 0.75rem 1rem; text-align: left; justify-content: flex-start; }
+.slots button[aria-pressed="true"] { border: 3px solid var(--accent); font-weight: 700; }
+.slots button[aria-pressed="true"]::before { content: "\2713" / ""; }
+.receipt { margin-top: 1rem; padding: 1rem; border: 2px solid var(--good); border-radius: var(--round); background: var(--good-soft); }
+.receipt h3 { margin-top: 0; font-size: 1.25rem; }
+.receipt dt { font-weight: 600; }
+.receipt dd { margin: 0 0 0.75rem; font-size: 1.25rem; overflow-wrap: anywhere; }
+#selected { font-size: 1.25rem; }
+.card > details { margin-top: 1rem; }
+#btn-replay { min-width: 0; border: 2px dashed #7e22ce; color: #581c87; }
+#btn-replay:disabled { border: 1px dashed #b5b5b5; color: #666; }

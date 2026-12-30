@@ -4,6 +4,7 @@
     /speaker   the hearing person's page of the turn-based conversation
     /deaf      the Deaf person's page of the turn-based conversation
     /realtime  both people at one screen, with live recognition over WebRTC
+    /assist    a customer changes a simulated delivery, with the same recognition
 
     python -m app.server            offline stand-in (default)
     python -m app.server --live     real Sign-Speak, uses credit
@@ -28,7 +29,7 @@ import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import events, keys, limits, realtime
+from . import assist, events, keys, limits, realtime
 from .conversation import KEPT_TURNS, MAX_APPROVED, MAX_RECORDING_SECONDS, Conversation, Refused, Sent
 from .mock_vendor import MOCK_KEY, MockSignSpeak
 from .steps import write_record
@@ -44,7 +45,7 @@ FILES = {"/" + name: name for name in (
 NOT_COUNTED = ("/health", "/state/speaker", "/state/deaf")  # what hosting services and open pages ask all the time
 BEFORE_LOGIN = ("/app.css", "/login.js")
 DEVICES = {"/speaker": "camera=(), microphone=(self)", "/deaf": "camera=(self), microphone=()",
-           "/realtime": "camera=(self), microphone=()"}
+           "/realtime": "camera=(self), microphone=()", assist.PAGE: "camera=(self), microphone=()"}
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8"}
 MEDIA_TYPES = {"avatar.mp4": "video/mp4", "speech.mp3": "audio/mpeg"}
 SAMPLES = {"transcription": "[mock] Good morning. How are you?", "recognition": "[mock] I am fine, thank you."}
@@ -100,14 +101,14 @@ class Gate:
         return None
 
 
-def make_handler(visitors, sessions, gate, allowed_hosts, public, limit, client_ip_header, emit):
+def make_handler(visitors, sessions, gate, allowed_hosts, public, limit, client_ip_header, emit, assist_folder):
     hosts = ("localhost", "127.0.0.1", *allowed_hosts)
     api = urllib.parse.urlsplit(sessions.public["calls_url"])
     live = sessions.public["mode"] == "live"
 
     def policy(path):
-        """Only the real-time page may talk to Sign-Speak, and only in live mode."""
-        real_time = path == "/realtime"
+        """Only the pages with real-time signing may talk to Sign-Speak, and only in live mode."""
+        real_time = path in ("/realtime", assist.PAGE)
         return ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'%s; "
                 "connect-src 'self'%s; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
                 % (" blob:" if real_time else "", " %s://%s" % (api.scheme, api.netloc) if real_time and live else ""))
@@ -140,8 +141,8 @@ def make_handler(visitors, sessions, gate, allowed_hosts, public, limit, client_
         def _refuse(self, status, code, message, **more):
             self._json(status, {"error": {"code": code, "message": message, **more}})
 
-        def _file(self, status, name, page="", cookie=None):
-            file = STATIC_DIR / name
+        def _file(self, status, name, page="", cookie=None, folder=STATIC_DIR):
+            file = folder / name
             self._send(status, TYPES[file.suffix], file.read_bytes(), page, cookie)
 
         def _knows_host(self):
@@ -175,7 +176,10 @@ def make_handler(visitors, sessions, gate, allowed_hosts, public, limit, client_
                 cookie += "; Secure"
             if self.command == "GET":
                 emit("page.view", path=path)
-            self._file(200, PAGES[path], path, cookie)
+            if path == assist.PAGE:
+                self._file(200, "assist.html", path, cookie, assist_folder)
+            else:
+                self._file(200, PAGES[path], path, cookie)
 
         def do_GET(self):
             path = urllib.parse.urlsplit(self.path).path
@@ -189,12 +193,16 @@ def make_handler(visitors, sessions, gate, allowed_hosts, public, limit, client_
             elif not self._knows_host():
                 self._refuse(403, "wrong_host", "This server does not answer to this address.")
             elif not self._may_enter() and path not in BEFORE_LOGIN:
-                if path in PAGES:
+                if path in PAGES or path == assist.PAGE:
                     self._file(401, "login.html")
                 else:
                     self._refuse(401, "code_needed", "Reload this page and enter the access code.")
-            elif path in PAGES:
+            elif path in PAGES or path == assist.PAGE:
                 self._page(path)
+            elif path in assist.FILES:
+                self._file(200, assist.FILES[path], folder=assist_folder)
+            elif clip := assist.clip(assist_folder, path):
+                self._send(200, "video/mp4", clip)
             elif path in FILES and not (live and path == "/realtime-mock.js"):
                 self._file(200, FILES[path])
             elif path == "/config":
@@ -333,7 +341,8 @@ class App:
     def __init__(self, live, key=None, base_url=keys.OFFICIAL_BASE_URL, host="127.0.0.1", port=0, allowed_hosts=(),
                  access_code=None, max_live_turns=10, max_live_sessions=5, max_session_seconds=120,
                  model=realtime.DEFAULT_MODEL, avatar=True, save=lambda text: None, separate=False,
-                 save_visitor=lambda visitor, text: None, max_requests=0, client_ip_header="", emit=events.ignore, poll_seconds=1.0):
+                 save_visitor=lambda visitor, text: None, max_requests=0, client_ip_header="", emit=events.ignore, poll_seconds=1.0,
+                 assist_folder=assist.FOLDER):
         self.stand_in = None
         self.sessions = realtime.Sessions(base_url, Client(key, base_url, timeout=15) if live else None, model, avatar,
                                           max_live_sessions, max_session_seconds, emit)
@@ -356,7 +365,7 @@ class App:
                   "separate_visitors": separate}
         try:
             self.server = Server((host, port), make_handler(self.visitors, self.sessions, Gate(access_code), allowed_hosts, public,
-                                                            limits.RateLimit(max_requests), client_ip_header, emit))
+                                                            limits.RateLimit(max_requests), client_ip_header, emit, assist_folder))
         except OSError:
             if self.stand_in:
                 self.stand_in.close()

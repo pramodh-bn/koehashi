@@ -19,11 +19,16 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .assist import REPLIES
+
 RUNS = Path(__file__).resolve().parent.parent / "runs"
 MAX_PAGE_EVENT_BYTES = 512
 CLOSED = ("ended_by_user", "time_limit", "hung_up", "expired", "session_expired", "waiting_timeout", "quota_exceeded",
           "insufficient_credits", "account_suspended", "worker_error", "internal_error", "connection_lost", "camera_lost",
           "call_failed", "call_unreachable", "call_refused", "closed")
+ASSIST_PROBLEMS = (*CLOSED, "camera_blocked", "camera_missing", "camera_failed", "server_unreachable", "session_limit_reached",
+                   "session_failed", "vendor_rejected_key", "no_credit", "not_allowed", "rate_limited", "vendor_unavailable",
+                   "vendor_rejected_request", "bad_vendor_response", "too_many_requests", "already_open", "start_timeout", "result_timeout")
 
 
 # ---- what a field may hold. Each check returns the value to keep, or raises ValueError.
@@ -67,7 +72,17 @@ def closing_reason(value):
     return value if value in CLOSED else "other"
 
 
-PATH = {"path": one_of("/", "/speaker", "/deaf", "/realtime")}
+def slot(value):
+    if isinstance(value, bool) or value not in (1, 2):
+        raise ValueError
+    return value
+
+
+def assist_problem(value):
+    return value if value in ASSIST_PROBLEMS else closing_reason(value)
+
+
+PATH = {"path": one_of("/", "/speaker", "/deaf", "/realtime", "/assist")}
 SIDE = {"side": one_of("speaker", "deaf")}
 USED = {"billed_seconds": optional(amount), "cost_usd": optional(amount)}
 PAGE_EVENTS = {
@@ -86,6 +101,26 @@ PAGE_EVENTS = {
     "realtime.session_closed": {**PATH, "reason": closing_reason},
     "realtime.avatar_requested": PATH,
     "realtime.avatar_done": {**PATH, "outcome": one_of("signed", "stopped", "failed", "ended", "replaced")},
+}
+ASSIST = {"path": one_of("/assist")}
+ASSIST_EVENTS = {
+    "assist.view": ASSIST,
+    "assist.recognized": ASSIST,
+    "assist.edit": ASSIST,
+    "assist.resign": ASSIST,
+    "assist.type": ASSIST,
+    "assist.cancel": ASSIST,
+    "assist.approve": {**ASSIST, "edited": flag, "source": one_of("signed", "typed")},
+    "assist.clarify": {**ASSIST, "reply": one_of(*REPLIES)},
+    "assist.offer": ASSIST,
+    "assist.slot_selected": {**ASSIST, "slot": slot},
+    "assist.confirm": {**ASSIST, "slot": slot},
+    "assist.receipt": {**ASSIST, "slot": slot},
+    "assist.reset": ASSIST,
+    "assist.replay_started": ASSIST,
+    "assist.clip_play": {**ASSIST, "reply": one_of(*REPLIES)},
+    "assist.clip_fallback": {**ASSIST, "reply": one_of(*REPLIES), "why": one_of("pending_review", "missing", "mismatch", "load_error")},
+    "assist.error": {**ASSIST, "reason": assist_problem},
 }
 EVENTS = {
     "server.start": {"access_code": flag, "separate_visitors": flag, "max_live_turns": count, "max_live_sessions": count,
@@ -108,6 +143,7 @@ EVENTS = {
     "limit.reached": {"limit": one_of("live_turns", "live_sessions", "conversations")},
     "rate_limited": {},
     **PAGE_EVENTS,
+    **ASSIST_EVENTS,
 }
 
 
@@ -123,7 +159,7 @@ def from_page(body):
     """(name, fields) of an event that a page reports, or ValueError."""
     data = json.loads(body.decode("utf-8"))
     name = data.pop("event", None) if isinstance(data, dict) else None
-    if not isinstance(name, str) or name not in PAGE_EVENTS:
+    if not isinstance(name, str) or name not in PAGE_EVENTS and name not in ASSIST_EVENTS:
         raise ValueError("not an event of a page")
     return name, checked(name, data)
 

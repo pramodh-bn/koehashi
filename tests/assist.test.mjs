@@ -59,8 +59,8 @@ test('anything else is not guessed', () => {
 
 test('a selection needs exactly one slot', () => {
   for (const text of ['Option one', 'option 1', 'the first one', 'Saturday morning', 'In the morning, please.', '9 AM', '9 to 11', 'I want 9:00–11:00 AM',
-    'Saturday, January 2, 9:00 a.m.', 'one', 'Yes, the morning works for me']) assert.equal(answer(text, 'choose'), 1, text);
-  for (const text of ['Option two', 'slot 2', 'the second one', 'Saturday afternoon', '2 PM', 'between two and four in the afternoon', 'the afternoon one', '2',
+    'Saturday, January 2, 9:00 a.m.', 'one', "9 o'clock", ONE, 'Yes, the morning works for me']) assert.equal(answer(text, 'choose'), 1, text);
+  for (const text of ['Option two', 'slot 2', 'the second one', 'Saturday afternoon', '2 PM', 'between two and four in the afternoon', 'the afternoon one', '2', TWO,
     '[MOCK] Saturday afternoon, please.']) assert.equal(answer(text, 'choose'), 2, text);
 });
 
@@ -209,6 +209,7 @@ test('the replay corrects a wrong day and books the slot it selected', () => {
   assert.ok(seen.some((x) => x.card && /Sunday/.test(x.card.text) && !x.desk.received.length));
   assert.equal(seen.flatMap((x) => x.desk.received).some((text) => /Sunday/.test(text)), false);
   assert.ok(seen.some((x) => x.desk.says.join() === OFFERS.join()));
-  assert.ok(seen.slice(0, -1).every((x) => desk.when(x.booking) === OLD));
-  assert.equal(desk.when(s.receipt.to), TWO);
+  const booked = seen.filter((x) => x.receipt);
+  assert.deepEqual([booked.length, desk.when(booked[0].receipt.to), desk.when(booked[0].booking)], [1, TWO, TWO]);
+  assert.deepEqual(s, f.initialState());
 });

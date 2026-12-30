@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Koehashi Assist — Change a simulated delivery</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/assist/assist.css">
+</head>
+<body>
+  <div class="top">
+    <header class="topbar">
+      <a id="home-link" class="brand" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 18h20M4 18a8 8 0 0 1 16 0M9 18v-7M15 18v-7"/></svg> Koehashi <span>All pages</span></a>
+      <strong id="mode-badge" class="badge"></strong>
+    </header>
+    <p id="simulated" class="simulated" role="note">SIMULATED delivery service — demo only. No real deliveries or bookings.</p>
+  </div>
+  <p id="mode-banner" class="banner" role="note">Checking recognition mode…</p>
+
+  <main>
+    <h1>Koehashi Assist</h1>
+    <p class="lead">Change a delivery in ASL. You check the English before the desk sees it, and nothing is booked until you confirm.</p>
+    <div class="controls">
+      <button type="button" id="btn-replay" disabled>REPLAY — prerecorded demo, not live recognition</button>
+      <button type="button" id="btn-reset" disabled>Start over</button>
+    </div>
+
+    <section id="replay" class="card replay-box" aria-labelledby="replay-title" hidden>
+      <h2 id="replay-title" tabindex="-1">REPLAY — prerecorded demo, not live recognition</h2>
+      <p>Every text here was written in advance, and one is wrong on purpose. The camera and IRIS 5 are not used.</p>
+      <p id="replay-caption" class="large" role="status" aria-live="polite"></p>
+      <div class="controls">
+        <button type="button" id="btn-next" class="primary">Next step</button>
+        <button type="button" id="btn-auto" aria-pressed="false">Play by itself</button>
+        <button type="button" id="btn-close-replay">Close the replay</button>
+        <span id="replay-count" class="meta"></span>
+      </div>
+    </section>
+
+    <div class="now">
+      <strong id="status-chip" class="chip" aria-hidden="true"></strong>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+      <span id="time-left" class="meta"></span>
+    </div>
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <div class="panels">
+      <section class="card" aria-labelledby="customer-title">
+        <h2 id="customer-title">You, the customer</h2>
+        <p id="over" hidden>This conversation is finished. The camera is off.</p>
+
+        <div id="camera">
+          <div id="consent" class="notice">
+            <h3>Before the camera turns on</h3>
+            <p id="consent-text"></p>
+            <ul>
+              <li>The microphone is not used.</li>
+              <li>This app does not record or save your video.</li>
+              <li>The desk gets nothing until you approve it.</li>
+            </ul>
+          </div>
+          <div class="controls">
+            <button type="button" id="btn-connect" class="primary" disabled>I agree — start camera</button>
+            <button type="button" id="btn-hangup" disabled>End session</button>
+          </div>
+          <div id="stage" class="stage" hidden>
+            <p>Your camera picture appears here.</p>
+            <video id="self-view" class="self-view" autoplay playsinline muted aria-label="Your camera"></video>
+          </div>
+          <div class="controls turn">
+            <button type="button" id="btn-start" class="primary" disabled>Start signing</button>
+            <button type="button" id="btn-stop" class="primary" disabled>Stop signing</button>
+            <button type="button" id="btn-type" disabled>Type instead</button>
+          </div>
+          <div id="interim-box" hidden>
+            <h3>So far (may change)</h3>
+            <p id="interim" class="interim"></p>
+          </div>
+        </div>
+
+        <div id="review" class="review" hidden>
+          <h3 id="review-title"></h3>
+          <p id="review-source" class="meta"></p>
+          <label for="review-draft">Text for the desk:</label>
+          <textarea id="review-draft" rows="3" maxlength="1000" aria-describedby="review-state"></textarea>
+          <p id="review-state" class="review-state" role="status" aria-live="polite"></p>
+          <div class="controls">
+            <button type="button" id="btn-approve" class="primary">Approve and send</button>
+            <button type="button" id="btn-edit">Edit</button>
+            <button type="button" id="btn-resign">Sign again</button>
+            <button type="button" id="btn-retype">Clear and type</button>
+            <button type="button" id="btn-cancel">Cancel this answer</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="desk-title">
+        <h2 id="desk-title">SIMULATED desk</h2>
+        <div class="booking">
+          <h3 id="booking-title">Your demo booking now</h3>
+          <p id="booking"></p>
+        </div>
+
+        <h3 id="says-title" tabindex="-1">The desk says</h3>
+        <ol id="says" class="says" aria-live="polite" aria-labelledby="says-title"></ol>
+
+        <div id="slots" hidden>
+          <h3>Or choose with a button</h3>
+          <div class="controls slots">
+            <button type="button" id="btn-slot-1" aria-pressed="false"></button>
+            <button type="button" id="btn-slot-2" aria-pressed="false"></button>
+          </div>
+          <p id="slots-note" class="meta" hidden>Approve or cancel your open answer first.</p>
+        </div>
+
+        <div id="slot-review" class="review" hidden>
+          <h3 id="slot-review-title" tabindex="-1">Check the time</h3>
+          <p>You selected: <strong id="selected"></strong></p>
+          <p>Your booking has not changed yet.</p>
+          <div class="controls"><button type="button" id="btn-confirm" class="primary">Confirm this time</button></div>
+        </div>
+
+        <div id="receipt" class="receipt" hidden>
+          <h3 id="receipt-title" tabindex="-1">SIMULATED receipt</h3>
+          <dl>
+            <dt>Order</dt><dd id="receipt-order"></dd>
+            <dt>New time</dt><dd id="receipt-new"></dd>
+            <dt>Old time</dt><dd id="receipt-old"></dd>
+          </dl>
+          <p>This is a demo. No real delivery was changed.</p>
+          <div class="controls"><button type="button" id="btn-again">Start over</button></div>
+        </div>
+
+        <details>
+          <summary>What the desk received</summary>
+          <ol id="received" class="history"></ol>
+        </details>
+      </section>
+    </div>
+  </main>
+  <noscript>This page needs JavaScript.</noscript>
+  <script type="module" src="/assist/page.js"></script>
+</body>
+</html>

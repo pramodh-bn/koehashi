@@ -43,9 +43,10 @@ class ServedTests(kit.Case):
 
     def test_a_clip_is_served_when_it_is_there(self):
         folder = self.folder()
-        shutil.copy(mock_vendor.CLIP, folder / "greeting.mp4")
-        (folder / "other.mp4").write_bytes(b"x")
-        app = self.app(clips=folder)
+        (folder / "clips").mkdir()
+        shutil.copy(mock_vendor.CLIP, folder / "clips" / "greeting.mp4")
+        (folder / "clips" / "other.mp4").write_bytes(b"x")
+        app = self.app(assist_folder=folder)
         answer = app.request("GET", "/assist/clips/greeting.mp4")
         self.assertEqual((answer.status, answer.headers["Content-Type"], answer.body), (200, "video/mp4", mock_vendor.CLIP.read_bytes()))
         self.assertEqual(app.request("GET", "/assist/clips/other.mp4").status, 404)
@@ -91,7 +92,7 @@ class EventTests(unittest.TestCase):
     def test_every_event_is_explained(self):
         run = (ROOT / "RUN.md").read_text(encoding="utf-8")
         for name in events.ASSIST_EVENTS:
-            self.assertIn("`%s`" % name, run)
+            self.assertTrue("`%s`" % name in run, name)
 
 
 class PageTests(unittest.TestCase):
