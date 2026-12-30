@@ -1,11 +1,11 @@
-"""The few Sign-Speak REST calls the round trip needs.
+"""The only code that sends anything to Sign-Speak from this server.
 
 The key is sent only to the API address, never to the signed download link, and
 never appears in a record or an error. Error text from Sign-Speak is not passed
 on; only its short error code is.
 
-Contract: https://docs.sign-speak.com (jobs, inputs, speech, errors and
-idempotency guides, and openapi.json; read 2026-12-29).
+Contract: https://docs.sign-speak.com (jobs, inputs, speech, errors, idempotency
+and real-time guides, and openapi.json; read 2026-12-29).
 """
 
 import http.client
@@ -64,6 +64,21 @@ def short_code(value):
     return value if ok else None
 
 
+def error_code(raw):
+    try:
+        return short_code(json.loads(raw.decode("utf-8"))["error"]["code"])
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def retry_after(headers):
+    """Seconds Sign-Speak asks to wait, or None."""
+    try:
+        return max(0.0, float(headers.get("Retry-After")))
+    except (TypeError, ValueError):
+        return None
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """A redirect could carry the key to another host."""
 
@@ -84,7 +99,7 @@ class Client:
         self._opener = urllib.request.build_opener(*handlers)
         self.calls = []  # the caller points this at the step being recorded
 
-    # ---- what the round trip uses
+    # ---- what the app uses
 
     def speech(self, body):
         audio, _headers = self._call("POST", "/audio/speech", json_body=body)
@@ -162,7 +177,15 @@ class Client:
         status = self._status_of("DELETE", "/files/" + file_id)
         return status in (200, 204, 404), status
 
+    def client_secret(self, body):
+        """(status or None, headers, bytes) of one try to open a real-time session."""
+        return self._send("POST", self._base_url + "/realtime/client_secrets", self._signed(
+            {"Content-Type": "application/json"}), json.dumps(body).encode("utf-8"))
+
     # ---- plumbing
+
+    def _signed(self, headers):
+        return dict(headers, **{"User-Agent": "python-client/1.0", "Authorization": "Bearer " + self._api_key})
 
     def _status_of(self, method, path):
         """For cleaning up: the outcome matters, but must not hide the first error."""
@@ -189,12 +212,10 @@ class Client:
         return data
 
     def _call(self, method, target, json_body=None, body=None, headers=None, signed_link=False):
-        headers = dict(headers or {}, **{"User-Agent": "python-client/1.0"})
+        headers = {"User-Agent": "python-client/1.0"} if signed_link else self._signed(headers or {})
         if json_body is not None:
             body = json.dumps(json_body).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        if not signed_link:
-            headers["Authorization"] = "Bearer " + self._api_key
         url = target if signed_link else self._base_url + target
         shown = "(signed download link)" if signed_link else "/v1" + target
         # Repeating these cannot create or bill anything twice.
@@ -202,7 +223,7 @@ class Client:
         for attempt in range(1, MAX_ATTEMPTS + 1):
             started = time.monotonic()
             status, reply_headers, raw = self._send(method, url, headers, body)
-            code = None if status in (200, 201, 202, 204) else self._error_code(raw)
+            code = None if status in (200, 201, 202, 204) else error_code(raw)
             self._log(method, shown, status, code, reply_headers, attempt, started)
             if status in (200, 201, 202, 204):
                 if len(raw) > MAX_BYTES:
@@ -211,7 +232,7 @@ class Client:
             error = VendorError(code or ("no_answer" if status is None else "http_%d" % status), status)
             again = (status == 503 or (status == 429 and code != "quota_exceeded")
                      or (status in (None, 500) and repeatable))
-            wait = max(2.0 ** (attempt - 1), self._retry_after(reply_headers))
+            wait = max(2.0 ** (attempt - 1), retry_after(reply_headers) or 0.0)
             if not again or attempt == MAX_ATTEMPTS or wait > MAX_RETRY_WAIT_SECONDS:
                 raise error
             self._sleep(wait)
@@ -231,20 +252,6 @@ class Client:
                     return err.code, err.headers, b""
         except (OSError, http.client.HTTPException):
             return None, {}, b""
-
-    @staticmethod
-    def _error_code(raw):
-        try:
-            return short_code(json.loads(raw.decode("utf-8"))["error"]["code"])
-        except (ValueError, KeyError, TypeError):
-            return None
-
-    @staticmethod
-    def _retry_after(headers):
-        try:
-            return max(0.0, float(headers.get("Retry-After")))
-        except (TypeError, ValueError):
-            return 0.0
 
     def _log(self, method, shown, status, code, headers, attempt, started):
         last = self.calls[-1] if self.calls else None

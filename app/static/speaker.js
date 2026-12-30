@@ -7,7 +7,7 @@ const page = createPage({
   side: 'speaker',
   kind: 'audio',
   device: 'microphone',
-  mock: 'Mock mode: your recording goes only to the test program on this computer, and is not understood.',
+  mock: 'Mock mode: your recording goes only to the computer that runs this app. It is not understood, and is dropped right away.',
   live: 'What you record goes to Sign-Speak, a company outside this app, to be turned into text. Its terms let it keep '
     + 'content and use it to train its AI models. Only continue if you agree.',
   onState(state) {

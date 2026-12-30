@@ -5,22 +5,22 @@ A turn belongs to one side and only one turn is open at a time.
     speaker: recording -> speech to text -> signing avatar
     deaf:    recording -> IRIS 5 -> the signer checks the text -> voice
 
-Each step is Stage 7's own code (stage-7/roundtrip.py and vendor.py): the same
-requests, retries, cleanup, cost estimate and record of each step. Recordings
-stay in memory and are dropped after the upload.
+The steps themselves are in steps.py. Recordings stay in memory and are dropped
+after the upload.
 """
 
 import json
 import threading
 import time
 
-from roundtrip import RoundTrip, is_number, utc_now
-from vendor import VendorError
+from .steps import Steps, utc_now
+from .vendor import VendorError
 
 MAX_RECORDING_SECONDS = 30
 UPLOAD_GRACE_SECONDS = 20  # to finish and send a recording that used its full time
-MAX_HEARD = MAX_APPROVED = 1000  # characters
-HOPS = {"speaker": ("transcription", "avatar"), "deaf": ("recognition", "speech")}
+MAX_APPROVED = 1000  # characters
+KEPT_TURNS = 40  # a mock server can run for weeks; live turns are limited to this many
+SIDES = {"speaker": ("transcription", "avatar"), "deaf": ("recognition", "speech")}
 OPEN = ("recording", "working", "review", "speaking")
 
 
@@ -34,7 +34,7 @@ class Refused(Exception):
 
 
 class Stopped(KeyboardInterrupt):
-    """Someone canceled the turn. Stage 7 handles it like Ctrl+C."""
+    """Someone canceled the turn. It ends the step the way Ctrl+C does."""
 
 
 class TurnError(VendorError):
@@ -46,39 +46,17 @@ class TurnError(VendorError):
         self.http_status = None
 
 
-def mp3_seconds(data):
-    """Length of an MP3 from its frame headers, or None. Speech is billed by it."""
-    rates = {3: (44100, 48000, 32000), 2: (22050, 24000, 16000), 0: (11025, 12000, 8000)}
-    kbps = {True: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
-            False: (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)}
-    at, total = 0, 0.0
-    if data[:3] == b"ID3" and len(data) > 10:
-        at = 10 + sum((byte & 0x7F) << shift for byte, shift in zip(data[6:10], (21, 14, 7, 0)))
-    while at + 4 <= len(data):
-        version, rate, speed = (data[at + 1] >> 3) & 3, (data[at + 2] >> 2) & 3, data[at + 2] >> 4
-        if (data[at] != 0xFF or data[at + 1] & 0xE6 != 0xE2 or version == 1 or rate == 3 or not 0 < speed < 15):
-            at += 1
-            continue
-        first = version == 3
-        hertz = rates[version][rate]
-        at += (144 if first else 72) * kbps[first][speed] * 1000 // hertz + ((data[at + 2] >> 1) & 1)
-        total += (1152 if first else 576) / hertz
-    return round(total, 3) or None
-
-
-class Turn(RoundTrip):
-    def __init__(self, number, side, make_client, mock, on_change, lock):
+class Turn(Steps):
+    def __init__(self, number, side, make_client, on_change, lock):
         self._lock = lock  # a cancel and the end of a step must not cross
         self._stop = threading.Event()
         self._finishing = False
-        super().__init__(make_client(self._sleep), None, mock, on_change)
+        super().__init__(make_client(self._sleep), SIDES[side], on_change)
         self.number = number
         self.side = side
-        hops = [self.hops[name] for name in HOPS[side]]
         texts = {"heard_text": None} if side == "speaker" else {"recognized_text": None, "approved_text": None}
         self.record = {"turn": number, "side": side, "status": "recording", "started_at": utc_now(), "ended_at": None,
-                       **texts, "hops": hops, "cleanup": self.record["cleanup"],
-                       "estimated_cost_usd": 0.0, "cost_is_complete": True}
+                       **texts, **self.record}
 
     def stop(self):
         self._stop.set()
@@ -93,32 +71,34 @@ class Turn(RoundTrip):
     # ---- what a turn does
 
     def listen(self, audio, mime_type):
-        self._steps("completed", ("transcription", lambda hop, _: self._hear(hop, audio, mime_type)),
-                    ("avatar", self._avatar))
+        def work():
+            heard = self._hop("transcription", self._transcription, audio, "audio.wav", mime_type)
+            self._go_on()
+            self._hop("avatar", self._avatar, heard)
+        self._run(work, "completed")
 
     def recognize(self, video, mime_type):
-        self._steps("review", ("recognition", lambda hop, _: self._read_signing(hop, video, mime_type)))
+        self._run(lambda: self._hop("recognition", self._recognition, video, mime_type), "review")
 
     def speak(self):
-        self._steps("completed", ("speech", lambda hop, _: self._voice(hop, self.record["approved_text"])))
+        self._run(lambda: self._hop("speech", self._speech, self.record["approved_text"]), "completed")
 
-    def _steps(self, done, *steps):
-        status, value = "failed", None
+    def _go_on(self):
+        if self._stop.is_set():
+            raise Stopped
+
+    def _run(self, work, done):
+        status = "failed"
         try:
-            for name, step in steps:
-                value = self._hop(name, step, value)
-                if self._stop.is_set():
-                    raise Stopped
+            work()
+            self._go_on()
             status = done
         except Stopped:
             status = "stopped"
-            for hop in self.record["hops"]:
-                if hop["error"] and hop["error"]["code"] == "stopped":
-                    hop["error"]["message"] = "Canceled."
         except VendorError:
             pass
         except Exception as err:  # a bug: the step is already marked failed, and cleanup must still run
-            print("stage-8: internal error: %s" % type(err).__name__, flush=True)
+            print("koehashi: internal error: %s" % type(err).__name__, flush=True)
         finally:
             self._finishing = True
             if not self.record["cleanup"]["complete"]:
@@ -131,37 +111,9 @@ class Turn(RoundTrip):
                 self.record.update(status=status, ended_at=None if status == "review" else utc_now())
                 self.on_change(self.record)
 
-    def _hear(self, hop, audio, mime_type):
-        file_id = self._send(hop, "audio.wav", mime_type, audio)
-        job = self._job(hop, "/audio/transcriptions",
-                        {"model": hop["model_requested"], "input": {"file_id": file_id}, "language": "en"})
-        heard = self._text(hop, job)
-        self.record["heard_text"] = heard
-        if not heard.strip():
-            raise VendorError("no_text")
-        if len(heard) > MAX_HEARD:
-            raise VendorError("text_too_long")
-        return heard
-
-    def _read_signing(self, hop, video, mime_type):
-        # IRIS 5 gets the video and nothing else: no hint and no metadata.
-        file_id = self._send(hop, "video." + mime_type.rpartition("/")[2], mime_type, video)
-        job = self._job(hop, "/sign/translations",
-                        {"model": hop["model_requested"], "input": {"file_id": file_id}, "response_format": "json"})
-        self.record["recognized_text"] = self._text(hop, job)
-        score = job.get("confidence")
-        hop["relative_score"] = score if is_number(score) else None
-
-    def _voice(self, hop, text):
-        audio = self._speech(hop, text)
-        self._bill("speech", mp3_seconds(audio), "length of the audio received, measured by this app")
-
-    def _send(self, hop, name, mime_type, data):
-        file_id = self._upload(hop, name, mime_type, data)
-        length = hop["file"]["duration_sec"]
-        if length is not None and length > MAX_RECORDING_SECONDS + 5:
+    def _check_length(self, seconds):
+        if seconds > MAX_RECORDING_SECONDS + 5:
             raise TurnError("recording_too_long", "The recording is longer than %d seconds." % MAX_RECORDING_SECONDS)
-        return file_id
 
 
 class Conversation:
@@ -183,7 +135,7 @@ class Conversation:
     # ---- what the pages can do
 
     def start(self, side):
-        if not isinstance(side, str) or side not in HOPS:
+        if not isinstance(side, str) or side not in SIDES:
             raise Refused(400, "bad_side", "Unknown side.")
         with self._lock:
             self._drop_abandoned()
@@ -191,7 +143,8 @@ class Conversation:
                 raise Refused(409, "busy", "The other person is acting, or the last turn is not finished.")
             self._check_limit()
             number = self._turns[-1].number + 1 if self._turns else 1
-            self._open = Turn(number, side, self._make_client, self._mock, self._changed, self._lock)
+            del self._turns[:-(KEPT_TURNS - 1)]
+            self._open = Turn(number, side, self._make_client, self._changed, self._lock)
             self._turns.append(self._open)
             self._deadline = self._clock() + MAX_RECORDING_SECONDS + UPLOAD_GRACE_SECONDS
             self._changed()

@@ -38,7 +38,7 @@ export function createPage({ side, kind, device, live, mock, onState }) {
     try {
       answer = await fetch(path, { method: 'POST', headers: { 'Content-Type': type }, body: type === 'application/json' ? JSON.stringify(body || {}) : body });
     } catch {
-      throw new Error('The app on this computer did not answer. Is it still running?');
+      throw new Error('The app did not answer. Is it still running?');
     }
     const data = await answer.json();
     if (!answer.ok) throw new Error(data.error.message);
@@ -118,7 +118,7 @@ export function createPage({ side, kind, device, live, mock, onState }) {
   }
 
   function statusText() {
-    if (!reachable) return 'The app on this computer is not answering.';
+    if (!reachable) return 'The app is not answering.';
     if (starting) return 'Getting ready…';
     const { phase, acting, step } = page.state;
     const me = acting === side;
@@ -160,7 +160,7 @@ export function createPage({ side, kind, device, live, mock, onState }) {
 
   function renderHistory() {
     const lines = page.state.turns.filter((t) => t.text).map((t) => `${WHO[t.side]}: ${t.text}`);
-    if ($('history').children.length === lines.length) return;
+    if ([...$('history').children].map((e) => e.textContent).join('\n') === lines.join('\n')) return;
     $('history').replaceChildren(...lines.map((line) => Object.assign(document.createElement('li'), { textContent: line })));
   }
 
@@ -199,7 +199,10 @@ export function createPage({ side, kind, device, live, mock, onState }) {
     polling = polling || (async () => {
       const before = page.state && page.state.version;
       try {
-        page.state = await (await fetch(`/state/${side}`)).json();
+        const answer = await fetch(`/state/${side}`);
+        if (answer.status === 401) window.location.reload(); // it restarted and asks for the access code again
+        if (!answer.ok) throw new Error();
+        page.state = await answer.json();
         reachable = true;
       } catch {
         reachable = false;
@@ -215,21 +218,20 @@ export function createPage({ side, kind, device, live, mock, onState }) {
     const banner = $('mode-banner');
     if (page.config.mode === 'mock') {
       banner.className = 'banner mock';
-      banner.textContent = 'MOCK MODE: a test on this computer. The answers are fixed samples; nothing is recognized, signed or spoken.';
+      banner.textContent = 'MOCK MODE: a test. The answers are fixed samples; nothing is recognized, signed or spoken.';
       $('consent-text').textContent = mock;
     } else {
       banner.className = 'banner live';
       banner.textContent = `LIVE: Sign-Speak does each step, and it can be wrong. This server allows at most ${page.config.max_live_turns} live turns.`;
       $('consent-text').textContent = live;
     }
-    $('fallback-link').href = page.config.stage5_url;
   }
 
   page.run = async () => {
     try {
       page.config = await (await fetch('/config')).json();
     } catch {
-      setText('status', 'The app on this computer is not answering. Start it and reload this page.');
+      setText('status', 'The app is not answering. Start it and reload this page.');
       return;
     }
     showMode();

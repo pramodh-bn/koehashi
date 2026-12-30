@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Koehashi</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header><h1>Koehashi</h1><p>A hearing person and a Deaf person talk to each other. The Deaf person decides what is said for them.</p></header>
+  <p id="mode-banner" class="banner" role="note">Checking the mode…</p>
+  <main>
+    <section class="card" aria-labelledby="turns-title">
+      <h2 id="turns-title">Take turns on two pages</h2>
+      <p>One person opens each page, in two windows or on two devices. Speech is signed by an AI avatar. Signing becomes
+        text, which the signer checks before it is said aloud.</p>
+      <p><a class="choice" href="/speaker" target="_blank" rel="noopener">I am the hearing person (I speak)</a></p>
+      <p><a class="choice" href="/deaf" target="_blank" rel="noopener">I am the Deaf person (I sign)</a></p>
+      <p class="meta">This server holds one conversation. Everyone who opens these pages here shares it and sees its text.</p>
+    </section>
+    <section class="card" aria-labelledby="realtime-title">
+      <h2 id="realtime-title">Sit at one screen</h2>
+      <p>Signing is read while the camera is on. The hearing person types, and the avatar signs it.</p>
+      <p><a class="choice" href="/realtime">Real-time signing on one page</a></p>
+    </section>
+  </main>
+  <noscript>This app needs JavaScript.</noscript>
+  <script type="module" src="/home.js"></script>
+</body>
+</html>

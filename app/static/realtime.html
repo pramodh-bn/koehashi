@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Koehashi — Live signing</title>
+  <title>Koehashi — Real-time signing</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
   <header>
-    <h1>Koehashi — Live signing</h1>
-    <p>New for the IRIS 5 Hackathon. A Deaf person signs, checks the English, and decides what is said.</p>
+    <h1>Koehashi — Real-time signing</h1>
+    <p>A Deaf person signs, checks the English, and decides what is said.</p>
   </header>
   <p id="mode-banner" class="banner" role="note">Checking recognition mode…</p>
 
@@ -102,11 +102,7 @@
       </section>
     </div>
 
-    <p>
-      If live recognition is not available, use the
-      <a id="fallback-link" href="http://localhost:8080/stage-5">scripted demonstration (Stage 5)</a>.
-      It plays prerecorded clips with supplied captions and does no recognition. It runs as a separate program.
-    </p>
+    <p>If this does not work on your network, you can take turns on two pages instead. <a id="home-link" href="/">All pages</a></p>
 
     <section class="card" aria-labelledby="save-title">
       <h2 id="save-title">Keep a record</h2>
@@ -127,6 +123,6 @@
     </details>
   </main>
   <noscript>This page needs JavaScript.</noscript>
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="/realtime.js"></script>
 </body>
 </html>

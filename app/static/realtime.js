@@ -1,6 +1,6 @@
-import * as conversation from '/conversation.js';
-import { createEvidence } from '/evidence.js';
-import { CallError, RealtimeCall } from '/realtime.js';
+import * as conversation from '/realtime-state.js';
+import { createEvidence } from '/realtime-record.js';
+import { CallError, RealtimeCall } from '/realtime-call.js';
 
 const { PHASES } = conversation;
 const ACK_MS = 8000;
@@ -97,14 +97,13 @@ function renderHistory() {
 
 function render() {
   const { phase, review } = state;
-  const usable = !!config && config.configured;
   setText('status', statusText());
   $('status').classList.toggle('recording', phase === PHASES.SIGNING);
   $('error').hidden = !state.error;
   setText('error', state.error ? `${state.error.message} (${state.error.code})` : '');
 
   $('consent').hidden = phase !== PHASES.IDLE;
-  $('btn-connect').disabled = !usable || phase !== PHASES.IDLE || !!call;
+  $('btn-connect').disabled = !config || phase !== PHASES.IDLE || !!call;
   $('btn-hangup').disabled = !call;
   $('btn-start').disabled = !conversation.canSign(state);
   $('btn-stop').disabled = phase !== PHASES.SIGNING;
@@ -417,7 +416,7 @@ function showMode() {
     banner.textContent = 'MOCK MODE — not live recognition. The text is a fixed sample and your signing is not read.';
     $('consent-text').textContent = 'Mock mode: your camera is shown on this page only. No video leaves this computer.';
     setText('avatar-label', 'MOCK avatar: a moving test picture, not signing.');
-  } else if (config.configured) {
+  } else {
     banner.className = 'banner live';
     banner.textContent = `LIVE — text comes from Sign-Speak IRIS 5 (${config.model}). It can be wrong, so the signer checks it first.`;
     $('consent-text').textContent = 'While the session is open, your camera video goes to Sign-Speak, a '
@@ -425,19 +424,16 @@ function showMode() {
       + 'its AI models. Only continue if you agree and everyone in view agrees.';
     setText('avatar-label', 'Sign-Speak’s AI avatar, not a human interpreter. It can make mistakes; the typed reply is above.');
     if (config.avatar) setText('reply-note', 'While a session is open, your reply is also sent to Sign-Speak to be signed.');
-  } else {
-    banner.className = 'banner off';
-    banner.textContent = 'Live recognition is not configured on this server. The camera stays off.';
-    $('consent-text').textContent = 'Live recognition is not available right now.';
   }
-  $('fallback-link').href = config.stage5_url;
 }
 
 async function init() {
   try {
-    config = await (await fetch('/realtime/config')).json();
+    const answer = await fetch('/realtime/config');
+    if (!answer.ok) throw new Error();
+    config = await answer.json();
     if (config.mode === 'mock') {
-      mock = (await import('/mock_peer.js')).createMockSignSpeak({ avatar: config.avatar });
+      mock = (await import('/realtime-mock.js')).createMockSignSpeak({ avatar: config.avatar });
       window.koehashiMock = mock; // lets offline tests send their own events
     }
     showMode();

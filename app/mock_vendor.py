@@ -1,12 +1,15 @@
 """Offline stand-in for the Sign-Speak REST API, on this computer only.
 
-It checks requests as strictly as the documented contract, so the round trip's
-real code is what runs offline. It recognizes and signs nothing. The sentence is
-hidden inside the audio and video files it makes, so "recognized" text can only
-arrive through the media. The final text starts with [mock].
+It checks requests as strictly as the documented contract, so the app's real
+code is what runs offline. It recognizes and signs nothing: it answers
+recordings with fixed sample texts, and forgets each one when it is deleted.
+
+Without a sample text it answers with the sentence hidden in the audio and video
+it made itself. Tests use that to show that text travels only through the media.
 """
 
 import base64
+import collections
 import json
 import math
 import re
@@ -24,7 +27,7 @@ JOBS = {"/audio/transcriptions": ("transcription", "audio.transcription", "mock-
         "/sign/translations": ("recognition", "sign.translation", "mock-iris")}
 EXPECTED = {"transcription": {"model": "asr.1", "language": "en"},
             "avatar": {"model": "slg.3.md", "avatar": "default-female"},
-            "recognition": {"model": "iris.5.glance", "response_format": "json"}}
+            "recognition": {"model": "iris.5.glance"}}  # with the input, exactly what IRIS 5 is sent
 
 
 def hide(text):
@@ -43,7 +46,7 @@ def silent_mp3(text):
     size = len(frame)
     header = b"ID3\x03\x00\x00" + bytes((size >> shift) & 0x7F for shift in (21, 14, 7, 0))
     frames = math.ceil((0.5 + 0.06 * len(text)) * 44100 / 1152)
-    return header + frame + (b"\xff\xfb\x10\xc0" + bytes(100)) * frames, round(frames * 1152 / 44100, 3)
+    return header + frame + (b"\xff\xfb\x10\xc0" + bytes(100)) * frames
 
 
 def mock_mp4(text):
@@ -52,13 +55,14 @@ def mock_mp4(text):
 
 
 class MockSignSpeak:
-    def __init__(self):
-        self.requests = []  # (method, path, headers, body)
+    def __init__(self, samples=None, seconds=CLIP_SECONDS):
+        self.samples = samples or {}  # step -> text it answers with
+        self.seconds = seconds  # the length it reports for every recording
+        self.requests = collections.deque(maxlen=0)  # keeps nothing; tests put a list here
         self.files = {}
         self.jobs = {}
         self.keys = {}  # idempotency key -> (body, job)
         self.deleted = []
-        self._lengths = {}
         self._lock = threading.Lock()
         mock = self
 
@@ -103,7 +107,7 @@ class MockSignSpeak:
             if headers.get("Authorization"):
                 return refuse(400, "key_sent_to_storage")
             job = self.jobs.get(path.split("/")[2].split("?")[0])
-            return (200, job["video"]) if job else refuse(404, "not_found")
+            return (200, mock_mp4(job["text"])) if job else refuse(404, "not_found")
         if not path.startswith("/v1/"):
             return refuse(404, "not_found")
         if headers.get("Authorization") != "Bearer " + MOCK_KEY:
@@ -130,15 +134,13 @@ class MockSignSpeak:
 
     def outcome(self, kind, text):
         """(status, text) a job ends with."""
-        return "completed", "[mock] " + text if kind == "recognition" else text
+        return "completed", self.samples.get(kind, text)
 
     def _speech(self, body):
         data = parse(body)
         if set(data) != {"input", "voice"} or data["voice"] != "default-female" or not data["input"]:
             return refuse(400, "invalid_parameter")
-        audio, seconds = silent_mp3(data["input"])
-        self._lengths[audio] = seconds
-        return 200, audio
+        return 200, silent_mp3(data["input"])
 
     def _upload(self, headers, body):
         kind = re.fullmatch(r"multipart/form-data; boundary=([\w-]+)", headers.get("Content-Type") or "")
@@ -151,7 +153,7 @@ class MockSignSpeak:
         file_id = "file_mock%d" % (len(self.files) + 1)
         public = {"id": file_id, "object": "file", "bytes": len(data), "status": "processing", "purpose": "input",
                   "created_at": 0, "duration_sec": None}
-        self.files[file_id] = {"public": public, "data": data, "seconds": self._lengths.get(data, CLIP_SECONDS)}
+        self.files[file_id] = {"public": public, "data": data}
         return 201, dict(public)
 
     def _file(self, method, file_id):
@@ -160,8 +162,9 @@ class MockSignSpeak:
             return refuse(404, "not_found")
         if method == "DELETE":
             self.deleted.append(file_id)
+            file["data"] = b""
             return 200, {"id": file_id, "object": "file", "deleted": True}
-        file["public"].update(status="ready", duration_sec=file["seconds"])
+        file["public"].update(status="ready", duration_sec=self.seconds)
         return 200, file["public"]
 
     def _create(self, path, headers, body):
@@ -183,9 +186,9 @@ class MockSignSpeak:
                 return refuse(404, "not_found")
             if file["public"]["status"] != "ready":
                 return refuse(409, "file_not_ready")
-            text, seconds = find(file["data"]), file["seconds"]
+            text, seconds = find(file["data"]), self.seconds
         job_id = "mock_%s_%d" % (kind, len(self.jobs) + 1)
-        job = {"kind": kind, "text": text, "seconds": seconds, "video": b"",
+        job = {"kind": kind, "text": text, "seconds": seconds,
                "public": {"id": job_id, "object": object_name, "model": model, "status": "queued", "created_at": 0}}
         self.jobs[job_id] = job
         if key:
@@ -205,7 +208,6 @@ class MockSignSpeak:
                 public["usage"] = {"input_seconds": job["seconds"]}
                 public["segments"] = [{"id": "seg_mock", "start": 0, "end": job["seconds"], "text": text}]
                 if job["kind"] == "avatar":
-                    job["video"] = mock_mp4(text)
                     public["output"] = {"file_id": "file_output", "expires_at": 0, "mime_type": "video/mp4",
                                         "url": "%s/download/%s?signature=TEMPORARY" % (self.origin, public["id"])}
                 else:

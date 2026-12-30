@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Koehashi — Access code</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header><h1>Koehashi</h1><p>You need an access code to open this app.</p></header>
+  <main>
+    <form id="login" class="card">
+      <label for="code">Access code</label>
+      <input id="code" type="password" autocomplete="current-password" required aria-describedby="problem">
+      <p id="problem" class="problem" role="alert"></p>
+      <button type="submit" id="btn-enter" class="primary">Enter</button>
+    </form>
+  </main>
+  <noscript>This app needs JavaScript.</noscript>
+  <script type="module" src="/login.js"></script>
+</body>
+</html>

@@ -48,7 +48,7 @@ const page = createPage({
   side: 'deaf',
   kind: 'video',
   device: 'camera',
-  mock: 'Mock mode: your recording goes only to the test program on this computer. Your signing is not read.',
+  mock: 'Mock mode: your recording goes only to the computer that runs this app. Your signing is not read, and the video is dropped right away.',
   live: 'What you record goes to Sign-Speak, a company outside this app, to be turned into English. Its terms let it keep '
     + 'content and use it to train its AI models. Only continue if you agree and everyone in view agrees.',
   onState(state, { capture, busy }) {
