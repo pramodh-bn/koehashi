@@ -106,9 +106,10 @@ function readRequest(s) {
   return { kind: 'clarify', key: day === 'other' ? 'day_unavailable' : 'clarify_day' };
 }
 
+// Words such as "not" and "maybe" are not harmless, so an answer with them is never clear.
 function readChoice(s) {
   const slots = SLOTS.filter(({ id }) => has(s, id));
-  const clear = !NOT.test(s) && !UNSURE.test(s) && !has(s, 'wrong') && !has(s, 'stranger') && harmless(s);
+  const clear = !has(s, 'wrong') && !has(s, 'stranger') && harmless(s);
   if (clear && dayIn(s) === 'other') return { kind: 'clarify', key: 'day_unavailable' };
   if (clear && !has(s, 'other') && !has(s, 'old') && slots.length === 1) return { kind: 'slot', slot: slots[0].id };
   return { kind: 'clarify', key: 'clarify_choice' };
