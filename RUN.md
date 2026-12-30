@@ -172,9 +172,13 @@ Each was sent once, on 2026-12-29, for about $0.07 in total. All uploads were de
 - Six clips do not measure how well IRIS 5 understands signing. The claimed meanings come from file names and descriptions, and nobody fluent has checked the comparison.
 - Before showing a demo clip anywhere, confirm its source and license. With a Commons clip, name the author and license and say that it was converted: "ASL BOOK" by Richard Goodrow (CC BY 3.0), "Hello1" by E5SUON (CC BY-SA 3.0), "About- General sign" by Underresearched (CC BY-SA 3.0).
 
-### One clip with the combined app
+### Live checks of the combined app
 
-Later on 2026-12-29, `python -m app.clip` sent Commons 2 ("Hello1") once more, to check that the combined app works live. IRIS 5 again returned "Hello! Hello!", with a relative score of 0.973. Sign-Speak billed 2.32 seconds, which is an estimated $0.0048, and the upload was deleted. This shows that the command works, not how well IRIS 5 understands signing.
+**Clip command:** later on 2026-12-29, `python -m app.clip` sent Commons 2 ("Hello1") once more, to check that the combined app works live. IRIS 5 again returned "Hello! Hello!", with a relative score of 0.973. Sign-Speak billed 2.32 seconds, which is an estimated $0.0048, and the upload was deleted.
+
+**Real-time page:** on 2026-12-30, a prerecorded clip was played into the page through the OBS Virtual Camera. It was not a live signer. The clip is from How2Sign (CC BY-NC 4.0), and its English is "Thank you for listening." IRIS 5 returned exactly that, 0.96 seconds after Stop, with a relative score of only 0.290. Sign-Speak counted 1.8 seconds, which is an estimated $0.0075. The session reached its 90-second limit before a reply was sent, so the avatar was not tested. Three more sessions were opened that night without a saved record, so what they returned and used is not known.
+
+These two checks show that the command and the recognition on the real-time page work, not how well IRIS 5 understands signing.
 
 ## What is saved, and what is deleted
 
@@ -196,7 +200,7 @@ Later on 2026-12-29, `python -m app.clip` sent Commons 2 ("Hello1") once more, t
 
 ## Limits
 
-- **The two pages and the real-time page of this combined app have not been run live yet.** Only its clip command has, [with one clip](#one-clip-with-the-combined-app). The other live results above and in the [README](README.md) come from the earlier separate programs.
+- **The two turn pages of this combined app and the avatar on its real-time page have not been run live yet.** Its clip command and the recognition on its real-time page have, [with one prerecorded clip each](#live-checks-of-the-combined-app). The other live results above and in the [README](README.md) come from the earlier separate programs.
 - A server holds one conversation, shared by everyone who can open it.
 - The two pages are turn-based: each turn waits for Sign-Speak. The real-time page has no speech input; the hearing person types.
 - The avatar is AI, not a human interpreter. No signer has checked its signing, and nobody approves it before it is shown.
