@@ -8,14 +8,20 @@
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-  <header>
-    <h1>Koehashi — Real-time signing</h1>
-    <p>A Deaf person signs, checks the English, and decides what is said.</p>
+  <header class="topbar">
+    <a id="home-link" class="brand" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 18h20M4 18a8 8 0 0 1 16 0M9 18v-7M15 18v-7"/></svg> Koehashi <span>All pages</span></a>
+    <strong id="mode-badge" class="badge"></strong>
   </header>
   <p id="mode-banner" class="banner" role="note">Checking recognition mode…</p>
 
   <main>
-    <p id="status" class="status" role="status" aria-live="polite">Not connected.</p>
+    <h1>Real-time signing</h1>
+    <p class="lead">A Deaf person signs, checks the English, and decides what is said.</p>
+    <div class="now">
+      <strong id="status-chip" class="chip" aria-hidden="true"></strong>
+      <p id="status" class="status" role="status" aria-live="polite">Not connected.</p>
+      <span id="time-left" class="meta"></span>
+    </div>
     <p id="error" class="error" role="alert" hidden></p>
 
     <div class="panels">
@@ -34,12 +40,14 @@
         <div class="controls">
           <button type="button" id="btn-connect" class="primary" disabled>I agree — start camera</button>
           <button type="button" id="btn-hangup" disabled>End session</button>
-          <span id="time-left" class="meta"></span>
         </div>
 
-        <video id="self-view" class="self-view" autoplay playsinline muted aria-label="Your camera"></video>
+        <div class="stage">
+          <p>Your camera picture appears here.</p>
+          <video id="self-view" class="self-view" autoplay playsinline muted aria-label="Your camera"></video>
+        </div>
 
-        <div class="controls">
+        <div class="controls turn">
           <button type="button" id="btn-start" class="primary" disabled>Start signing</button>
           <button type="button" id="btn-stop" class="primary" disabled>Stop signing</button>
         </div>
@@ -63,7 +71,7 @@
           </div>
         </div>
 
-        <div class="incoming">
+        <div class="part">
           <h3>Reply from the hearing person</h3>
           <p id="reply-latest" class="large" aria-live="polite">No reply yet.</p>
           <div id="avatar-box" hidden>
@@ -80,7 +88,7 @@
 
       <section class="card" aria-labelledby="hearing-title">
         <h2 id="hearing-title">Hearing person</h2>
-        <div class="incoming">
+        <div>
           <h3>What the Deaf person approved</h3>
           <p id="approved-latest" class="large" aria-live="polite">Nothing yet.</p>
           <div class="controls">
@@ -89,7 +97,7 @@
           </div>
         </div>
 
-        <form id="reply-form">
+        <form id="reply-form" class="part">
           <label for="reply-text">Your reply:</label>
           <textarea id="reply-text" rows="3" aria-describedby="reply-note reply-problem"></textarea>
           <p id="reply-problem" class="problem" role="alert" hidden></p>
@@ -97,12 +105,14 @@
           <div class="controls"><button type="submit" id="btn-reply" class="primary">Send reply</button></div>
         </form>
 
-        <h3>Conversation</h3>
-        <ol id="history" class="history"></ol>
+        <div class="part">
+          <h3>Conversation</h3>
+          <ol id="history" class="history"></ol>
+        </div>
       </section>
     </div>
 
-    <p>If this does not work on your network, you can take turns on two pages instead. <a id="home-link" href="/">All pages</a></p>
+    <p>If this does not work on your network, you can take turns on two pages instead. Choose “All pages” at the top.</p>
 
     <section class="card" aria-labelledby="save-title">
       <h2 id="save-title">Keep a record</h2>

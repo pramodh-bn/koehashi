@@ -8,14 +8,19 @@
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-  <header>
-    <h1>Koehashi — Deaf person</h1>
-    <p>You see the hearing person’s words signed. You sign, check the English, and decide what is said.</p>
+  <header class="topbar">
+    <a id="home-link" class="brand" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 18h20M4 18a8 8 0 0 1 16 0M9 18v-7M15 18v-7"/></svg> Koehashi <span>All pages</span></a>
+    <strong id="mode-badge" class="badge"></strong>
   </header>
   <p id="mode-banner" class="banner" role="note">Checking the mode…</p>
 
   <main>
-    <p id="status" class="status" role="status" aria-live="polite">Connecting…</p>
+    <h1>Deaf person</h1>
+    <p class="lead">You see the hearing person’s words signed. You sign, check the English, and decide what is said.</p>
+    <div class="now">
+      <strong id="status-chip" class="chip" aria-hidden="true"></strong>
+      <p id="status" class="status" role="status" aria-live="polite">Connecting…</p>
+    </div>
     <p id="error" class="error" role="alert" hidden></p>
 
     <div class="panels">
@@ -47,7 +52,7 @@
           <button type="button" id="btn-off" disabled>Turn camera off</button>
         </div>
         <video id="self-view" class="self-view" autoplay playsinline muted hidden aria-label="Your camera"></video>
-        <div class="controls">
+        <div class="controls turn">
           <button type="button" id="btn-start" class="primary" disabled>Start signing</button>
           <button type="button" id="btn-stop" class="primary" disabled>Stop signing</button>
           <button type="button" id="btn-cancel" disabled>Cancel this turn</button>
@@ -83,7 +88,6 @@
       </details>
       <p class="meta">The text of the conversation is saved on the computer that runs this app. Everyone who can open this app shares this
         conversation. The avatar is AI, not a human interpreter, and any step can make mistakes.</p>
-      <p><a id="home-link" href="/">All pages</a></p>
     </section>
   </main>
   <script type="module" src="/deaf.js"></script>

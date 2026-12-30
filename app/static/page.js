@@ -16,6 +16,17 @@ const STEPS = {
 };
 const RESULTS = { not_run: 'not run', running: 'running', completed: 'done', failed: 'failed', stopped: 'canceled' };
 
+// A word and a color for the state, next to the full sentence.
+export function setChip(text, look) {
+  setText('status-chip', text);
+  $('status-chip').className = `chip ${look}`;
+}
+
+export function setBadge(mode) {
+  setText('mode-badge', mode.toUpperCase());
+  $('mode-badge').className = `badge ${mode}`;
+}
+
 export function createPage({ side, kind, device, live, mock, onState }) {
   const page = { config: null, state: null };
   const capture = createCapture(kind, () => {
@@ -132,6 +143,17 @@ export function createPage({ side, kind, device, live, mock, onState }) {
     return capture.on ? 'Nobody is acting. Either of you can start.' : `Nobody is acting. Turn on your ${device} when you want to take a turn.`;
   }
 
+  function showChip() {
+    const { phase, acting, turns } = page.state;
+    if (!reachable) return setChip('No answer', 'off');
+    if (mine !== null) return setChip('Recording', 'rec');
+    if (starting || phase === 'recording') return setChip(acting && acting !== side ? 'Their turn' : 'Starting', 'busy');
+    if (phase === 'review') return acting === side ? setChip('Your check', 'busy') : setChip('Waiting', 'wait');
+    if (phase !== 'idle') return setChip('Working', 'busy');
+    const last = turns.at(-1);
+    return last && last.status === 'completed' ? setChip('Done', 'good') : setChip('Idle', '');
+  }
+
   function errorText() {
     if (localError) return localError;
     const last = page.state.turns.at(-1);
@@ -169,6 +191,7 @@ export function createPage({ side, kind, device, live, mock, onState }) {
     const { phase, acting, live_turns_left: left } = page.state;
     const focused = document.activeElement;
     setText('status', statusText());
+    showChip();
     $('status').classList.toggle('recording', mine !== null);
     const problem = errorText();
     setText('error', problem);
@@ -216,6 +239,7 @@ export function createPage({ side, kind, device, live, mock, onState }) {
 
   function showMode() {
     const banner = $('mode-banner');
+    setBadge(page.config.mode);
     if (page.config.mode === 'mock') {
       banner.className = 'banner mock';
       banner.textContent = 'MOCK MODE: a test. The answers are fixed samples; nothing is recognized, signed or spoken.';

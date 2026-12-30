@@ -8,9 +8,13 @@
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-  <header><h1>Koehashi</h1><p>You need an access code to open this app.</p></header>
+  <header class="topbar">
+    <a id="home-link" class="brand" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 18h20M4 18a8 8 0 0 1 16 0M9 18v-7M15 18v-7"/></svg> Koehashi</a>
+  </header>
   <main>
-    <form id="login" class="card">
+    <form id="login" class="card entry">
+      <h1>Enter the access code</h1>
+      <p>You need an access code to open this app.</p>
       <label for="code">Access code</label>
       <input id="code" type="password" autocomplete="current-password" required aria-describedby="problem">
       <p id="problem" class="problem" role="alert"></p>

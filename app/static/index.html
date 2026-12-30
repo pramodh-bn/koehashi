@@ -8,23 +8,57 @@
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-  <header><h1>Koehashi</h1><p>A hearing person and a Deaf person talk to each other. The Deaf person decides what is said for them.</p></header>
+  <header class="topbar">
+    <span class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 18h20M4 18a8 8 0 0 1 16 0M9 18v-7M15 18v-7"/></svg> Koehashi</span>
+    <strong id="mode-badge" class="badge"></strong>
+  </header>
   <p id="mode-banner" class="banner" role="note">Checking the mode…</p>
   <main>
+    <div class="intro">
+      <h1>Talk to each other, each in your own language</h1>
+      <p class="lead">A hearing person and a Deaf person talk to each other. The Deaf person decides what is said for them.</p>
+    </div>
+
     <section class="card" aria-labelledby="turns-title">
       <h2 id="turns-title">Take turns on two pages</h2>
+      <div class="panels">
+        <p><a class="choice" href="/speaker" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg> I am the hearing person (I speak)</a></p>
+        <p><a class="choice" href="/deaf" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12V5.5a1.5 1.5 0 0 1 3 0V11M11 11V4.5a1.5 1.5 0 0 1 3 0V11M14 11V6a1.5 1.5 0 0 1 3 0v8a7 7 0 0 1-7 7c-3 0-4.5-1.5-6-4l-1.5-3a1.5 1.5 0 0 1 2.600-1.5L8 15v-3"/></svg> I am the Deaf person (I sign)</a></p>
+      </div>
       <p>One person opens each page, in two windows or on two devices. Speech is signed by an AI avatar. Signing becomes
         text, which the signer checks before it is said aloud.</p>
-      <p><a class="choice" href="/speaker" target="_blank" rel="noopener">I am the hearing person (I speak)</a></p>
-      <p><a class="choice" href="/deaf" target="_blank" rel="noopener">I am the Deaf person (I sign)</a></p>
       <p class="meta">This server holds one conversation. Everyone who opens these pages here shares it and sees its text.</p>
     </section>
+
     <section class="card" aria-labelledby="realtime-title">
       <h2 id="realtime-title">Sit at one screen</h2>
+      <p><a class="choice" href="/realtime"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg> Real-time signing on one page</a></p>
       <p>Signing is read live, between Start and Stop, and the signer checks the text before it is said aloud. The hearing
         person types a reply, and the avatar signs it.</p>
-      <p><a class="choice" href="/realtime">Real-time signing on one page</a></p>
     </section>
+
+    <section class="card" aria-labelledby="flow-title">
+      <h2 id="flow-title">How it works</h2>
+      <ol class="flow">
+        <li><strong>Sign or speak</strong> Press Start, take your turn, and press Stop.</li>
+        <li><strong>The signer checks</strong> Signing becomes English text. The signer corrects, approves or discards it.</li>
+        <li><strong>The other person gets it</strong> Approved text is said aloud. A hearing person’s words are signed by an AI avatar and shown as text.</li>
+      </ol>
+    </section>
+
+    <div class="panels">
+      <section class="card" aria-labelledby="privacy-title">
+        <h2 id="privacy-title">Your privacy</h2>
+        <p>Before a camera or microphone turns on, the page tells you where the recording goes, and you decide. This app
+          does not save video or sound. It saves the text of the two pages on the computer that runs it. The real-time
+          page saves nothing unless you ask it to.</p>
+      </section>
+      <section class="card" aria-labelledby="clip-title">
+        <h2 id="clip-title">Have a video file?</h2>
+        <p>Whoever runs this app can also check one short clip from the command line: <code>python -m app.clip</code>.
+          RUN.md explains how.</p>
+      </section>
+    </div>
   </main>
   <noscript>This app needs JavaScript.</noscript>
   <script type="module" src="/home.js"></script>

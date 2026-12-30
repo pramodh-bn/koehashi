@@ -1,3 +1,4 @@
+import { setBadge, setChip } from '/page.js';
 import * as conversation from '/realtime-state.js';
 import { createEvidence } from '/realtime-record.js';
 import { CallError, RealtimeCall } from '/realtime-call.js';
@@ -40,6 +41,17 @@ const STATUS = {
   [PHASES.SIGNING]: 'Sign now. Press “Stop signing” when you finish.',
   [PHASES.FINISHING]: 'Working out the final text…',
   [PHASES.REVIEW]: 'Check the text. Nothing has been said yet.',
+};
+
+const CHIPS = {
+  [PHASES.IDLE]: ['Idle', ''],
+  [PHASES.CONNECTING]: ['Connecting', 'busy'],
+  [PHASES.WAITING]: ['In line', 'wait'],
+  [PHASES.READY]: ['Ready', 'good'],
+  [PHASES.ARMING]: ['Starting', 'busy'],
+  [PHASES.SIGNING]: ['Signing', 'rec'],
+  [PHASES.FINISHING]: ['Working', 'busy'],
+  [PHASES.REVIEW]: ['Your check', 'busy'],
 };
 
 function setText(id, value) {
@@ -98,6 +110,7 @@ function renderHistory() {
 function render() {
   const { phase, review } = state;
   setText('status', statusText());
+  setChip(...CHIPS[phase]);
   $('status').classList.toggle('recording', phase === PHASES.SIGNING);
   $('error').hidden = !state.error;
   setText('error', state.error ? `${state.error.message} (${state.error.code})` : '');
@@ -411,6 +424,7 @@ setInterval(tick, 500);
 
 function showMode() {
   const banner = $('mode-banner');
+  setBadge(config.mode);
   if (config.mode === 'mock') {
     banner.className = 'banner mock';
     banner.textContent = 'MOCK MODE — not live recognition. The text is a fixed sample and your signing is not read.';
