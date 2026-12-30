@@ -153,7 +153,9 @@ class PrivacyTests(Case):
                     "s8k_", "http", "Bearer", "127.0.0.1", "localhost", "file_mock", "CANARY-MEDIA"]
         stub = self.stub(outcomes={"transcription": ("completed", "CANARY-HEARD"), "recognition": ("completed", "CANARY-IRIS")})
         bus = events.EventBus("live")
-        bus.subscribe(events.EventLog(folder, out))
+        printer = events.EventPrinter(out)
+        bus.subscribe(events.EventLog(folder))
+        bus.subscribe(printer)
         app = kit.Case.app(self, stub, emit=bus.emit, access_code=CODE)
         with mock.patch.object(server, "WRONG_CODE_SECONDS", 0), contextlib.redirect_stderr(err):
             app.enter("CANARY-CODE")
@@ -172,6 +174,7 @@ class PrivacyTests(Case):
         with mock.patch.dict("os.environ", KOEHASHI_EVENTS_DIR=str(folder)), contextlib.redirect_stdout(io.StringIO()):
             clip.main([str(video), "--note", "CANARY-NOTE", "--out", str(self.folder() / "run")],
                       {"KOEHASHI_EVENTS_DIR": str(folder)}, no_user_env)
+        printer.close()
         written = "".join(p.read_text(encoding="utf-8") for p in folder.glob("*/events.jsonl"))
         self.assertGreater(len(written.splitlines()), 12)
         self.assertIn('"clip.run"', written)

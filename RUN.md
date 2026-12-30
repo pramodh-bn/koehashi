@@ -201,7 +201,7 @@ These two checks show that the command and the recognition on the real-time page
 
 ## Events
 
-The app writes down what happens, to show how people use it: one JSON line for each event in `runs/<date>/events.jsonl` (UTC date). The server also prints each line, so that a hosting log has them. The clip command only writes them to the file.
+The app writes down what happens, to show how people use it: one JSON line for each event in `runs/<date>/events.jsonl` (UTC date). The server also prints each line, so that a hosting log has them. If that output stands still, for example while you select text in a Windows console, the server goes on, and lines that do not fit are only in the file. The clip command only writes to the file.
 
 **An event never holds** words that were spoken, signed or typed, recordings, notes, file names, keys, the access code, links, cookies or network addresses. Every event and its fields are listed in `app/events.py`, and anything else is dropped. The text records above are separate and unchanged.
 

@@ -2,7 +2,7 @@
 
 The parts of the app only call `emit(name, **fields)`. They do not know who
 listens. An EventBus checks each event, numbers it and hands it to its
-listeners; EventLog is the one that writes them down.
+listeners: EventLog writes them to a file, EventPrinter to the output.
 
 An event never holds what anyone said, signed or typed, nor a recording, a key,
 an access code, a link or an address. EVENTS below lists every event and field,
@@ -11,6 +11,7 @@ and anything else is dropped. RUN.md explains the events.
 
 import json
 import math
+import queue
 import re
 import sys
 import threading
@@ -171,11 +172,10 @@ class EventBus:
 
 
 class EventLog:
-    """Adds each event as one JSON line to FOLDER/<UTC date>/events.jsonl and, if given, to an output stream."""
+    """Adds each event as one JSON line to FOLDER/<UTC date>/events.jsonl."""
 
-    def __init__(self, folder, stream=None):
+    def __init__(self, folder):
         self._folder = Path(folder)
-        self._stream = stream
         self._warned = False
 
     def __call__(self, event):
@@ -189,7 +189,38 @@ class EventLog:
             if not self._warned:
                 warn("events could not be written to their file (%s)." % type(err).__name__)
             self._warned = True
-        if self._stream:
+
+
+class EventPrinter:
+    """Prints each event as one JSON line, from its own thread.
+
+    An output can stand still, such as a Windows console in which someone selects
+    text. That must not hold up the app, so what does not fit is left out here.
+    The file still has it.
+    """
+
+    def __init__(self, stream, most=1000):
+        self._stream = stream
+        self._lines = queue.Queue(most)
+        self._thread = threading.Thread(target=self._print, daemon=True)
+        self._thread.start()
+
+    def __call__(self, event):
+        self._add(json.dumps(event) + "\n")
+
+    def close(self, wait=2):
+        """Prints what is left, unless that takes too long."""
+        self._add(None)
+        self._thread.join(wait)
+
+    def _add(self, line):
+        try:
+            self._lines.put_nowait(line)
+        except queue.Full:
+            pass
+
+    def _print(self):
+        while (line := self._lines.get()) is not None:
             try:
                 self._stream.write(line)
                 self._stream.flush()

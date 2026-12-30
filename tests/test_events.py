@@ -5,6 +5,7 @@ import io
 import json
 import re
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -41,10 +42,13 @@ class BusTests(unittest.TestCase):
 
     def test_events_from_many_threads_stay_whole_and_in_order(self):
         folder, out = kit.Case.folder(self), io.StringIO()
-        self.bus.subscribe(events.EventLog(folder, out))
+        printer = events.EventPrinter(out)
+        self.bus.subscribe(events.EventLog(folder))
+        self.bus.subscribe(printer)
         threads = [threading.Thread(target=lambda: [self.bus.emit("reply.sent", chars=n) for n in range(40)]) for _ in range(12)]
         [t.start() for t in threads]
         [t.join() for t in threads]
+        printer.close()
         file, = folder.glob("*/events.jsonl")
         for text in (file.read_text(encoding="utf-8"), out.getvalue()):
             self.assertEqual([e["seq"] for e in lines(text)], list(range(1, 481)))
@@ -89,15 +93,31 @@ class LogTests(kit.Case):
     def test_a_full_disk_or_closed_output_stops_nothing_and_is_said_once(self):
         blocked = self.folder() / "file"
         blocked.write_text("in the way")
-        out, said = io.StringIO(), io.StringIO()
-        log = events.EventLog(blocked, out)
+        said, closed = io.StringIO(), io.StringIO()
+        closed.close()
+        log, printer = events.EventLog(blocked), events.EventPrinter(closed)
         with contextlib.redirect_stderr(said):
             for _ in range(3):
                 log({"ts": "2026-12-30T00:00:00.000+00:00", "event": "login.ok"})
-            self.assertEqual(len(lines(out.getvalue())), 3)
-            out.close()
-            log({"ts": "2026-12-30T00:00:00.000+00:00", "event": "login.ok"})
+                printer({"event": "login.ok"})
+            printer.close()
         self.assertEqual(said.getvalue().count("events could not be written"), 1)
+
+    def test_an_output_that_stands_still_holds_up_nothing(self):
+        """Such as a Windows console in which someone selects text."""
+        go_on, out = threading.Event(), io.StringIO()
+        stuck = mock.Mock(write=lambda line: go_on.wait(20) and out.write(line))
+        printer = events.EventPrinter(stuck, most=5)
+        bus = events.EventBus("mock")
+        bus.subscribe(printer)
+        started = time.monotonic()
+        for n in range(50):
+            bus.emit("reply.sent", chars=n)
+        printer.close(0.1)
+        self.assertLess(time.monotonic() - started, 5)
+        go_on.set()
+        kit.until(lambda: len(out.getvalue().splitlines()) >= 5)
+        self.assertEqual([e["chars"] for e in lines(out.getvalue())][:5], [0, 1, 2, 3, 4])  # the rest was left out
 
 
 class FromPageTests(unittest.TestCase):

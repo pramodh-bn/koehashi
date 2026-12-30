@@ -456,7 +456,9 @@ def main(argv=None, environ=os.environ, user_env_reader=keys.read_windows_user_e
     out = args.out or RUNS / (time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + mode)
     separate = args.visitors == "separate"
     bus = events.EventBus(mode)
-    bus.subscribe(events.EventLog(events.folder(environ), sys.stdout))
+    printer = events.EventPrinter(sys.stdout)
+    bus.subscribe(events.EventLog(events.folder(environ)))
+    bus.subscribe(printer)
     try:
         app = App(args.live, key, base_url, args.host, args.port, args.allowed_host, args.access_code or None,
                   args.max_live_turns, args.max_live_sessions, args.max_session_seconds, args.realtime_model,
@@ -489,6 +491,7 @@ def main(argv=None, environ=os.environ, user_env_reader=keys.read_windows_user_e
         print("koehashi: stopping; canceling any open turn and deleting its uploads.", flush=True)
     finally:
         app.close()
+        printer.close()
     return 0
 
 
