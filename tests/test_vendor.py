@@ -266,8 +266,10 @@ class FailureTests(Case):
         self.assert_stops_at(record, "transcription")
         self.assertEqual(len(stub.sent("POST", "/v1/files")), 1)
         self.assertFalse(record["cleanup"]["complete"])
-        record = self.go(self.stub({("POST", "/v1/files"): [refuse(402, "insufficient_credits")]}))
-        self.assertTrue(record["cleanup"]["complete"])
+        for status in (402, 503):  # refused, so nothing was stored
+            record = self.go(self.stub({("POST", "/v1/files"): [refuse(status, "some_code")] * 3}))
+            self.assert_stops_at(record, "transcription")
+            self.assertTrue(record["cleanup"]["complete"])
 
     def test_failed_delete_is_retried_then_reported(self):
         busy = refuse(503, "overloaded")

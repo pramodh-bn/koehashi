@@ -41,7 +41,7 @@ class KeyTests(unittest.TestCase):
 
     def test_other_addresses_are_refused(self):
         for url in ("https://evil.example/v1", "http://api.sign-speak.com/v1", "https://api.sign-speak.com.example.com/v1",
-                    "http://127.0.0.1@evil.example/v1", "http://127.0.0.1/v1?x=1", "ftp://127.0.0.1/"):
+                    "http://127.0.0.1@evil.example/v1", "http://127.0.0.1.evil.example/v1", "http://127.0.0.1/v1?x=1", "ftp://127.0.0.1/"):
             with self.assertRaises(ValueError, msg=url):
                 keys.check_base_url(url)
 
@@ -275,7 +275,8 @@ class ServedTests(kit.Case):
         self.assertEqual(app.post("/realtime/session", raw=b"x" * 20000)[0], 413)
         self.assertEqual(app.mint(b"\xff not json")[0], 200)
         for length in ("-5", "abc", "9" * 30):
-            self.assertIn(app.post("/turns", {"side": "deaf"}, headers={"Content-Length": length})[0], (400, 413), length)
+            # No body: the server cannot know how much to read, and would close the connection on the rest.
+            self.assertIn(app.post("/turns", raw=b"", headers={"Content-Length": length})[0], (400, 413), length)
 
 
 class ProgramTests(kit.Case):

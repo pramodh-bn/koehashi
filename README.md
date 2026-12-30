@@ -25,7 +25,7 @@ Open <http://localhost:8100/>. This is **mock mode**: a stand-in on your compute
 All of this is from 2026-12-29, before the code was brought together in one tree. **The combined app has only been tested offline so far; a live check is still to come.**
 
 - **Turns on two pages:** one session, with one person using both pages. All four recordings came back as text. Of the two signed ones, the signer reported one match and one that was only partly right. A signed turn took 13 to 17 seconds.
-- **Real time:** one recorded session returned text for three short phrases, 1 to 2 seconds after Stop. The signer approved two and discarded one; what they meant to sign has not been confirmed. In an earlier session, the signer reported that the text did not match. The real-time avatar has not been seen live.
+- **Real time:** two recorded sessions returned text for five recordings, 1 to 3 seconds after Stop. The signer approved four and discarded one, but what they meant to sign has not been confirmed, and one approved text makes little sense. In an earlier session, the signer reported that the text did not match. Sign-Speak reported that the avatar signed one reply; nobody has confirmed yet that it was seen.
 - **Video files:** six clips with a mixed result, listed in [RUN.md](RUN.md).
 
 This is far too little to say how well IRIS 5 understands signing, and we make no such claim.
