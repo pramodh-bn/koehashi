@@ -20,7 +20,7 @@ python -m app.server
 
 Open <http://localhost:8100/>. Use `localhost`, because browsers allow a camera and microphone only there or on HTTPS. Press Ctrl+C to stop.
 
-This is mock mode. A stand-in on this computer plays Sign-Speak. Its answers are fixed samples marked as mock; nothing is recognized, signed, spoken or charged.
+This is mock mode. A stand-in on this computer plays Sign-Speak. Its answers are fixed samples marked as mock; nothing is recognized, signed or charged. On the two pages, the mock voice is silence. On the real-time page, the browser's own voice really says the text that you approve, which is a sample starting with `[MOCK]` unless you change it.
 
 ### Take turns on two pages
 
