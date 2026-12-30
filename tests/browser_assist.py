@@ -47,6 +47,12 @@ class Page(browser_realtime.Page):
         if approve:
             self.click("btn-approve")
 
+    def sign_again(self):
+        """This starts the next recording by itself, so wait for it."""
+        starts = self.received("slr.start")
+        self.click("btn-resign")
+        self.until("koehashiMock.received.filter((e) => e.type === 'slr.start').length === %d" % (starts + 1), "signing did not start again")
+
     def booking(self, when):
         expect(self.text("booking") == "Order 4821 — " + when, "booking: %s" % self.text("booking"))
 
@@ -150,7 +156,7 @@ def check_canceled_text_never_arrives(b):
     expect(not page.visible("review"), "the card is still there")
     page.sign(WANT, item="i2")
     expect(page.js("document.getElementById('review-draft').value") == WANT, "old text on the card")
-    page.click("btn-resign")
+    page.sign_again()
     page.nothing_sent()
     page.sign("Hello", item="i3")
     page.click("btn-retype")
@@ -167,7 +173,7 @@ def check_changing_an_approved_answer(b):
         page.sign("Saturday afternoon", item="c%d" % i)
         page.click("btn-approve")
         expect(not page.disabled("btn-confirm"), "cannot confirm")
-        page.set_text("review-draft", "Saturday morning") if change == "edit" else page.click(change)
+        page.set_text("review-draft", "Saturday morning") if change == "edit" else page.sign_again() if change == "btn-resign" else page.click(change)
         expect(page.disabled("btn-confirm") and not page.visible("slot-review") and page.received() == [WANT], "%s kept the approval" % change)
         page.click("btn-confirm")
         page.booking(OLD)
@@ -385,7 +391,7 @@ def check_events_hold_no_words(b):
     page.set_text("review-draft", "PRIVATE EDIT")
     page.set_text("review-draft", "PRIVATE EDIT TWO")
     page.click("btn-approve")
-    page.click("btn-resign")
+    page.sign_again()
     page.sign("PRIVATE AGAIN", item="i2")
     page.click("btn-cancel")
     page.type(WANT)
