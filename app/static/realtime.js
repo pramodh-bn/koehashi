@@ -1,3 +1,4 @@
+import { track, trackLater } from '/events.js';
 import { setBadge, setChip } from '/page.js';
 import * as conversation from '/realtime-state.js';
 import { createEvidence } from '/realtime-record.js';
@@ -25,6 +26,9 @@ let recorder = null; // evidence entries for the latest session
 let savedVersion = 0;
 let avatarStream = null;
 let avatarTimer = null;
+let sessionGranted = false; // the server opened the session of this call
+let avatarAsked = false; // a reply was sent to the avatar, and its end is not known yet
+let edited = false; // the text under review was changed
 
 // The avatar can sign only in an admitted session that sends its video.
 const avatarReady = () => !!call && !!avatarStream && conversation.inSession(state)
@@ -171,11 +175,21 @@ const NEXT_FOCUS = {
   [PHASES.REVIEW]: 'review-draft',
 };
 
+// Of a long reply, `signed` means at least its first sentence.
+const AVATAR_ENDS = new Set(['signed', 'stopped', 'failed', 'ended']);
+
+function avatarEnded(outcome) {
+  if (avatarAsked) track('realtime.avatar_done', { outcome });
+  avatarAsked = false;
+}
+
 function update(next, reason) {
   const before = state.phase;
   if (next.avatar !== state.avatar) armAvatarTimer(next.avatar.status);
   if (next.records !== state.records || next.replies !== state.replies || next.review !== state.review) evidence.changed();
   if (recorder && next.error && next.error !== state.error) recorder.error(next.error, reason);
+  if (next.review && !state.review) edited = false;
+  if (next.avatar.status !== state.avatar.status && AVATAR_ENDS.has(next.avatar.status)) avatarEnded(next.avatar.status);
   state = next;
   if (state.phase !== before) armStepTimer();
   const active = document.activeElement;
@@ -227,6 +241,8 @@ function closeCall(reason) {
   // Best effort: the hang-up that follows ends the avatar even if this is lost.
   if (closing && conversation.avatarMayContinue(state)) send('slg.cancel');
   if (closing) recorder.close(reason);
+  if (closing && sessionGranted) track('realtime.session_closed', { reason: reason || 'other' });
+  sessionGranted = false;
   avatarStream = null;
   $('avatar-view').srcObject = null;
   call = null;
@@ -238,6 +254,7 @@ function closeCall(reason) {
 
 async function connect() {
   if (call || state.phase !== PHASES.IDLE) return;
+  track('consent.given');
   const record = evidence.open();
   recorder = record;
   const opening = new RealtimeCall({
@@ -253,7 +270,10 @@ async function connect() {
       $('avatar-view').srcObject = stream;
       render();
     },
-    onHttp: record.http,
+    onHttp: (step, status) => {
+      if (call === opening && step === 'session_request') sessionGranted = status === 200;
+      record.http(step, status);
+    },
     onEvent: (event) => {
       if (call !== opening) return;
       record.received(event);
@@ -283,6 +303,7 @@ async function connect() {
     if (call === opening) sessionEndsAt = Date.now() + config.max_session_seconds * 1000;
   } catch (err) {
     if (call !== opening) return;
+    if (/^camera_/.test(err.code)) track('device.failed');
     closeCall(err.code || 'call_failed');
     update(conversation.sessionClosed(state, {
       code: err.code || 'call_failed', message: err.message, fatal: true,
@@ -297,12 +318,16 @@ function hangUp(error) {
 
 function startSigning() {
   if (!conversation.canSign(state) || !call) return;
-  if (send('slr.start')) update(conversation.startSigning(state));
+  if (send('slr.start')) {
+    track('record.start');
+    update(conversation.startSigning(state));
+  }
 }
 
 function stopSigning() {
   if (state.phase !== PHASES.SIGNING || !call) return;
   if (send('slr.stop')) {
+    track('record.stop');
     stopSentAt = performance.now();
     update(conversation.stopSigning(state));
   }
@@ -341,6 +366,7 @@ function say(message) {
 
 function approve() {
   if (!conversation.canApprove(state)) return;
+  track('approve.click', { edited: state.review.draft.trim() !== state.review.raw.trim() });
   const next = conversation.approve(state, !!call);
   lastApproved = next.records.at(-1).approved;
   say(lastApproved);
@@ -354,7 +380,13 @@ function approve() {
 function askForSigning(message) {
   if (!avatarReady()) return null;
   if (conversation.avatarMayContinue(state)) send('slg.cancel');
-  return send('slg.render', { text: message });
+  const id = send('slg.render', { text: message });
+  if (id) {
+    avatarEnded('replaced');
+    track('realtime.avatar_requested');
+    avatarAsked = true;
+  }
+  return id;
 }
 
 function sendReply() {
@@ -365,6 +397,7 @@ function sendReply() {
     ? `This reply has ${message.length} characters. The limit is ${conversation.MAX_REPLY}. Nothing was sent.` : '');
   if (!message || tooLong) return;
   $('reply-text').value = '';
+  track('reply.click', { chars: message.length });
   update(conversation.reply(state, message, askForSigning(message)));
 }
 
@@ -391,23 +424,35 @@ function saveRecord() {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
   savedVersion = version;
+  trackLater('record.save');
   setText('save-state', `Record sent to your downloads as ${link.download}.`);
 }
 
 // --------------------------------------------------------------- start
 
 $('btn-connect').addEventListener('click', connect);
-$('btn-hangup').addEventListener('click', () => hangUp(null));
+$('btn-hangup').addEventListener('click', () => {
+  track('session.end');
+  hangUp(null);
+});
 $('btn-start').addEventListener('click', startSigning);
 $('btn-stop').addEventListener('click', stopSigning);
 $('btn-approve').addEventListener('click', approve);
-$('btn-discard').addEventListener('click', () => update(conversation.discard(state, !!call)));
-$('btn-again').addEventListener('click', () => {
+function discard() {
+  track('discard.click');
   update(conversation.discard(state, !!call));
+}
+$('btn-discard').addEventListener('click', discard);
+$('btn-again').addEventListener('click', () => {
+  discard();
   startSigning();
 });
 $('btn-replay').addEventListener('click', () => { say(lastApproved); render(); });
-$('review-draft').addEventListener('input', (e) => update(conversation.edit(state, e.target.value)));
+$('review-draft').addEventListener('input', (e) => {
+  if (!edited) track('review.edit');
+  edited = true;
+  update(conversation.edit(state, e.target.value));
+});
 $('reply-form').addEventListener('submit', (e) => {
   e.preventDefault();
   sendReply();

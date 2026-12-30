@@ -1,7 +1,10 @@
+import { track } from '/events.js';
 import { $, createPage, setText } from '/page.js';
 
 let shown = null; // the turn whose signing video is loaded
 let reviewing = null; // the turn whose text is in the review box
+let recognized = ''; // what the box held at first
+let edited = null; // the last turn whose text was changed
 
 function play(speed) {
   const video = $('avatar');
@@ -38,7 +41,8 @@ function showReview(state, busy) {
     setText('review-raw', turn.recognized.trim() ? turn.recognized : '(IRIS 5 returned no text. You can type what you signed, or discard and sign again.)');
     setText('review-meta', turn.relative_score === null ? ''
       : `Relative score: ${turn.relative_score.toFixed(2)}. It only helps compare results; it does not tell you whether the text is right.`);
-    $('review-draft').value = turn.recognized.trim();
+    recognized = turn.recognized.trim();
+    $('review-draft').value = recognized;
   }
   $('btn-approve').disabled = busy || !$('review-draft').value.trim();
   $('btn-discard').disabled = busy;
@@ -61,13 +65,20 @@ const page = createPage({
 
 $('btn-again').addEventListener('click', () => play(1));
 $('btn-slow').addEventListener('click', () => play(0.5));
-$('review-draft').addEventListener('input', () => page.render());
+$('avatar').addEventListener('play', () => track('avatar.play'));
+$('review-draft').addEventListener('input', () => {
+  if (edited !== reviewing) track('review.edit');
+  edited = reviewing;
+  page.render();
+});
 $('btn-approve').addEventListener('click', () => {
   const turn = reviewing;
+  track('approve.click', { edited: $('review-draft').value.trim() !== recognized });
   page.act(() => page.send(`/turns/${turn}/approve`, { text: $('review-draft').value }));
 });
 $('btn-discard').addEventListener('click', () => {
   const turn = reviewing;
+  track('discard.click');
   page.act(() => page.send(`/turns/${turn}/cancel`));
 });
 page.run();

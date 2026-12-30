@@ -2,6 +2,7 @@
 // The server decides whose turn it is. A page only asks.
 
 import { createCapture } from '/capture.js';
+import { track } from '/events.js';
 
 export const $ = (id) => document.getElementById(id);
 export const setText = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
@@ -75,9 +76,11 @@ export function createPage({ side, kind, device, live, mock, onState }) {
   page.send = send;
 
   const connect = () => act(async () => {
+    track('consent.given');
     try {
       await capture.open();
     } catch {
+      track('device.failed');
       throw new Error(`The ${device} could not be turned on. Check that it is connected and allowed for this page.`);
     }
   });
@@ -94,6 +97,7 @@ export function createPage({ side, kind, device, live, mock, onState }) {
         throw new Error('This browser could not start recording.');
       }
       mine = claimed;
+      track('record.start');
     } finally {
       starting = false;
       claimed = null;
@@ -105,6 +109,7 @@ export function createPage({ side, kind, device, live, mock, onState }) {
     const turn = mine;
     if (turn === null) return;
     mine = null;
+    track('record.stop');
     try {
       const recording = await capture.stop();
       await send(`/turns/${turn}/recording`, recording, recording.type);
@@ -239,6 +244,10 @@ export function createPage({ side, kind, device, live, mock, onState }) {
 
   function showMode() {
     const banner = $('mode-banner');
+    if (page.config.separate_visitors) {
+      setText('sharing', `Only this browser can see this conversation, so open both pages in it. ${page.config.mode === 'mock'
+        ? 'Its text is not saved' : 'Its text is saved on the computer that runs this app'}, and it closes 30 minutes after you close the pages.`);
+    }
     setBadge(page.config.mode);
     if (page.config.mode === 'mock') {
       banner.className = 'banner mock';

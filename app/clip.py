@@ -24,7 +24,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import keys
+from . import events, keys
 from .mock_vendor import MOCK_KEY, MockSignSpeak
 from .steps import RATES, Steps, utc_now, write_record
 from .vendor import Client, VendorError
@@ -307,12 +307,20 @@ def main(argv=None, environ=os.environ, user_env_reader=keys.read_windows_user_e
     def save(record):
         write_record(out, json.dumps(record, indent=2, ensure_ascii=False))
 
+    bus = events.EventBus(mode)
+    bus.subscribe(events.EventLog(events.folder(environ)))
     run = ClipRun(client, info, args.note.strip() or None, not args.live, save)
     try:
         record = run.run(video)
     finally:
         if stand_in:
             stand_in.close()
+    hop, files = record["hops"][0], record["cleanup"]["files"]
+    bus.emit("clip.run", outcome=record["status"], relative_score=hop["relative_score"], billed_seconds=hop["billed_seconds"],
+             cost_usd=hop["estimated_cost_usd"])
+    if files:
+        deleted = sum(file["deleted"] for file in files)
+        bus.emit("cleanup.done", deleted=deleted, failed=len(files) - deleted)
     print(summary(record))
     print("Record: %s" % (out / "record.json"))
     return 0 if record["status"] == "completed" and record["cleanup"]["complete"] else 1

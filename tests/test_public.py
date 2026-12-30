@@ -278,7 +278,7 @@ class VisitorTests(Case):
     def test_records_are_kept_apart_and_only_of_live_visitors(self):
         for stub, wanted in ((self.stub(), {"visitor-1", "visitor-2"}), (None, set())):
             kept = {}
-            app = self.app(stub, separate=True, save=lambda text, visitor="": kept.update({visitor: json.loads(text)}))
+            app = self.app(stub, separate=True, save_visitor=lambda visitor, text: kept.update({visitor: json.loads(text)}))
             for _ in range(2):
                 self.visitor(app).speak()
             self.assertEqual(set(kept), wanted)
@@ -336,7 +336,7 @@ class SeparateTests(unittest.TestCase):
         for person in (self.person(), self.person()):
             self.all.claim(person)
         for n, made in enumerate(self.made):
-            made.close.side_effect = lambda wait, n=n: calls.append((n, wait > 0))
+            made.close.side_effect = lambda wait=90, n=n: calls.append((n, wait > 0))
         self.all.close()
         self.assertEqual(calls, [(0, False), (1, False), (0, True), (1, True)])
 

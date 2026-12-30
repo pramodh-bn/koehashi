@@ -13,6 +13,7 @@ import json
 import threading
 import time
 
+from .events import ignore
 from .steps import Steps, utc_now
 from .vendor import VendorError
 
@@ -47,10 +48,12 @@ class TurnError(VendorError):
 
 
 class Turn(Steps):
-    def __init__(self, number, side, make_client, on_change, lock):
+    def __init__(self, number, side, make_client, on_change, lock, emit=ignore):
         self._lock = lock  # a cancel and the end of a step must not cross
         self._stop = threading.Event()
         self._finishing = False
+        self._emit = emit
+        self._received = self._text_after_ms = None
         super().__init__(make_client(self._sleep), SIDES[side], on_change)
         self.number = number
         self.side = side
@@ -73,22 +76,34 @@ class Turn(Steps):
     def listen(self, audio, mime_type):
         def work():
             heard = self._hop("transcription", self._transcription, audio, "audio.wav", mime_type)
+            self._text_is_here()
+            self._emit("reply.sent", chars=len(heard))  # the Deaf page shows it from now on
             self._go_on()
             self._hop("avatar", self._avatar, heard)
         self._run(work, "completed")
 
     def recognize(self, video, mime_type):
-        self._run(lambda: self._hop("recognition", self._recognition, video, mime_type), "review")
+        def work():
+            self._hop("recognition", self._recognition, video, mime_type)
+            self._text_is_here()
+        self._run(work, "review")
 
     def speak(self):
         self._run(lambda: self._hop("speech", self._speech, self.record["approved_text"]), "completed")
+
+    def received(self, data):
+        self._received = time.monotonic()
+        self._emit("turn.received", side=self.side, bytes=len(data))
+
+    def _text_is_here(self):
+        self._text_after_ms = round((time.monotonic() - self._received) * 1000)
 
     def _go_on(self):
         if self._stop.is_set():
             raise Stopped
 
     def _run(self, work, done):
-        status = "failed"
+        status, phase = "failed", self.record["status"]
         try:
             work()
             self._go_on()
@@ -103,21 +118,65 @@ class Turn(Steps):
             self._finishing = True
             if not self.record["cleanup"]["complete"]:
                 self._clean_up()
+                files = self.record["cleanup"]["files"]
+                if files:
+                    deleted = sum(file["deleted"] for file in files)
+                    self._emit("cleanup.done", deleted=deleted, failed=len(files) - deleted)
             self._add_costs()
             with self._lock:
                 if self._stop.is_set() and status != "failed":  # canceled while finishing
                     status = "stopped"
                 self._finishing = False
+                self._tell(status, phase)
                 self.record.update(status=status, ended_at=None if status == "review" else utc_now())
                 self.on_change(self.record)
+
+    def _tell(self, status, phase):
+        """How the work ended, without any of its text."""
+        hops = self.record["hops"]
+        if status == "failed":
+            hop = next((h for h in hops if h["status"] == "failed"), {"hop": None, "error": {"code": "internal_error"}})
+            self._emit("turn.failed", side=self.side, hop=hop["hop"], code=hop["error"]["code"])
+        elif status == "stopped":
+            self._emit("turn.canceled", side=self.side, phase=phase)
+        elif phase == "speaking":
+            self._emit("turn.spoken", **_used([self.hops["speech"]]))
+        else:
+            text = self.record["heard_text" if self.side == "speaker" else "recognized_text"]
+            self._emit("turn.completed", side=self.side, relative_score=hops[0]["relative_score"], empty=not text.strip(),
+                       stop_to_final_ms=self._text_after_ms, **_used([h for h in hops if h["status"] == "completed"]))
 
     def _check_length(self, seconds):
         if seconds > MAX_RECORDING_SECONDS + 5:
             raise TurnError("recording_too_long", "The recording is longer than %d seconds." % MAX_RECORDING_SECONDS)
 
 
+def _used(hops):
+    """Billed seconds and cost of these steps, each None if any of it is unknown."""
+    def total(field):
+        return None if any(h[field] is None for h in hops) else round(sum(h[field] for h in hops), 6)
+    return {"billed_seconds": total("billed_seconds"), "cost_usd": total("estimated_cost_usd")}
+
+
+class Sent:
+    """Recordings that a server accepted in all its conversations, which is what costs credit."""
+
+    def __init__(self):
+        self.count = 0
+        self._lock = threading.Lock()
+
+    def add(self, most):
+        """False, and nothing is counted, if there were already as many as allowed. None means no limit."""
+        with self._lock:
+            if most is not None and self.count >= most:
+                return False
+            self.count += 1
+            return True
+
+
 class Conversation:
-    def __init__(self, make_client, mock, max_live_turns=10, save=lambda text: None, clock=time.monotonic):
+    def __init__(self, make_client, mock, max_live_turns=10, save=lambda text: None, clock=time.monotonic, emit=ignore,
+                 sent=None):
         self._make_client = make_client
         self._mock = mock
         self._save = save
@@ -128,7 +187,8 @@ class Conversation:
         self._open = None  # the one turn that is not finished
         self._deadline = 0.0
         self._worker = None
-        self._sent = 0  # recordings accepted, which is what costs credit
+        self._sent = sent or Sent()
+        self._emit = emit
         self._version = 0
         self._started_at = utc_now()
 
@@ -141,10 +201,11 @@ class Conversation:
             self._drop_abandoned()
             if self._open:
                 raise Refused(409, "busy", "The other person is acting, or the last turn is not finished.")
-            self._check_limit()
+            if not self._mock and self._sent.count >= self._max_live_turns:
+                self._refuse_more()
             number = self._turns[-1].number + 1 if self._turns else 1
             del self._turns[:-(KEPT_TURNS - 1)]
-            self._open = Turn(number, side, self._make_client, self._changed, self._lock)
+            self._open = Turn(number, side, self._make_client, self._changed, self._lock, self._emit)
             self._turns.append(self._open)
             self._deadline = self._clock() + MAX_RECORDING_SECONDS + UPLOAD_GRACE_SECONDS
             self._changed()
@@ -154,8 +215,9 @@ class Conversation:
         with self._lock:
             self._drop_abandoned()
             turn = self._expect(number, "recording")
-            self._check_limit()
-            self._sent += 1
+            if not self._sent.add(None if self._mock else self._max_live_turns):
+                self._refuse_more()
+            turn.received(data)
             turn.record["status"] = "working"
             self._work(turn.listen if turn.side == "speaker" else turn.recognize, data, mime_type)
 
@@ -167,6 +229,7 @@ class Conversation:
             raise Refused(400, "bad_text", "The text must have 1 to %d characters." % MAX_APPROVED)
         with self._lock:
             turn = self._expect(number, "review")
+            self._emit("signer.approved", edited=text != turn.record["recognized_text"].strip())
             turn.record.update(status="speaking", approved_text=text)
             self._work(turn.speak)
 
@@ -177,6 +240,7 @@ class Conversation:
                 self._forget()
             elif turn.record["status"] == "review":
                 turn.record.update(status="discarded", ended_at=utc_now())
+                self._emit("signer.discarded")
                 self._changed()
             else:
                 turn.stop()
@@ -205,10 +269,10 @@ class Conversation:
             raise Refused(409, "not_now", "This turn has moved on or was closed.")
         return self._open
 
-    def _check_limit(self):
-        if not self._mock and self._sent >= self._max_live_turns:
-            raise Refused(429, "live_limit", "This server has used its %d live turns. Restart it to allow more."
-                          % self._max_live_turns)
+    def _refuse_more(self):
+        self._emit("limit.reached", limit="live_turns")
+        raise Refused(429, "live_limit", "This server has used its %d live turns. Restart it to allow more."
+                      % self._max_live_turns)
 
     def _drop_abandoned(self):
         """A page that closed while recording must not block the other person."""
@@ -216,6 +280,7 @@ class Conversation:
             self._forget()
 
     def _forget(self):
+        self._emit("turn.canceled", side=self._open.side, phase="recording")
         self._turns.remove(self._open)  # nothing was sent, so there is nothing to record
         self._open = None
         self._changed()
@@ -254,7 +319,7 @@ class Conversation:
             step = next((h["hop"] for h in turn.record["hops"] if h["status"] == "running"), None) if turn else None
             return {"version": self._version, "acting": turn.side if turn else None, "turn": turn.number if turn else None,
                     "phase": turn.record["status"] if turn else "idle", "step": step,
-                    "live_turns_left": None if self._mock else max(0, self._max_live_turns - self._sent),
+                    "live_turns_left": None if self._mock else max(0, self._max_live_turns - self._sent.count),
                     "estimated_cost_usd": cost, "cost_is_complete": complete,
                     "turns": [self._view_turn(t, side) for t in self._turns]}
 

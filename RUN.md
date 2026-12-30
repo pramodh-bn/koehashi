@@ -6,6 +6,7 @@
 - [Settings](#settings)
 - [One video file](#one-video-file)
 - [What is saved, and what is deleted](#what-is-saved-and-what-is-deleted)
+- [Events](#events)
 - [When something goes wrong](#when-something-goes-wrong)
 - [Limits](#limits)
 - [Tests](#tests)
@@ -93,14 +94,19 @@ The `Dockerfile` runs the web server on any container host. These steps are for 
 2. In **Variables**, set:
    - `KOEHASHI_MODE` to `mock`
    - `KOEHASHI_ACCESS_CODE` to a code of at least 8 characters. Everyone must enter it before they see anything. Give it only to people who may take part, and do not put it in the repository.
-3. In **Settings**, generate a public domain, set the health check path to `/health`, and keep **one replica**. The conversation is in the server's memory, so two replicas would be two conversations.
+3. In **Settings**, generate a public domain, set the health check path to `/health`, and keep **one replica**. The conversations are in the server's memory, and a second replica would not know them.
 4. Deploy again, so that the server learns its public name from `RAILWAY_PUBLIC_DOMAIN`. With your own domain, set `KOEHASHI_ALLOWED_HOST` to it.
 5. Open the HTTPS address, enter the code, and check that the banner says **MOCK MODE**.
 
 What to know about a hosted server:
 
-- **One server holds one conversation. Everyone with the code shares it**, sees its text and can act in it. There are no rooms.
-- A restart or a new deployment ends the conversation, removes its record and asks everyone for the code again.
+- **Each visitor has their own conversation.** A random cookie tells browsers apart, so strangers do not see each other's text or wait for each other. Both pages must be open in **the same browser**. For one conversation on two devices, set `KOEHASHI_VISITORS` to `shared`; then everyone who can open the server shares it.
+- A conversation is dropped after 30 minutes without an open page. There can be 200 at a time. In mock mode, their text is never saved. Live turns and sessions are counted for the whole server, not for each visitor.
+- Without the cookie, a visitor can look at the pages but not start a turn, and the page says why.
+- **One network address may make 120 requests a minute.** More are refused with status 429 until the minute is over. `/state/speaker`, `/state/deaf` and `/health` are not counted, because open pages ask for the state more than twice a second. Opening a page takes about 7 requests. People behind one address, such as in an office, share the limit; raise `KOEHASHI_MAX_REQUESTS` for them.
+- Railway names the visitor's address in the header `X-Real-IP`, and the server uses it there by itself. Behind another proxy, set `KOEHASHI_CLIENT_IP_HEADER`, but only to a header that the proxy always overwrites. Otherwise anyone can get around the limit by sending it.
+- The events of the server are in its log. `railway logs` shows them, and [the summary](#events) can read a saved log.
+- A restart or a new deployment ends all conversations, removes the records and events saved on the server, and asks everyone for the code again.
 - In mock mode, recordings from the two pages go to that server, stay in memory and are dropped. On the real-time page, the camera picture does not leave the browser.
 - Live mode on a public address needs `KOEHASHI_MODE=live`, the key as a secret variable, and an access code; without a code, the server refuses to start. Every person with the code can then spend credit, up to the limits. Also set `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` to `90`, so that a stopping server has time to delete open uploads. Do this only after a decision of the account owner.
 
@@ -122,12 +128,16 @@ An option wins over its variable, and the variable wins over the default. A valu
 | `--port` | `PORT` | `8100` | `0` takes any free port |
 | `--allowed-host` | `KOEHASHI_ALLOWED_HOST` | `RAILWAY_PUBLIC_DOMAIN`, if set | Public host names, separated by commas. All others except `localhost` and `127.0.0.1` are refused |
 | `--access-code` | `KOEHASHI_ACCESS_CODE` | none | Asked before anything else. Required for live mode with `0.0.0.0` or a public host name. Prefer the variable, because other programs can see options |
+| `--visitors` | `KOEHASHI_VISITORS` | `separate` with `0.0.0.0` or a public host name, otherwise `shared` | `separate`: one conversation for each browser. `shared`: one for everyone |
+| `--max-requests` | `KOEHASHI_MAX_REQUESTS` | `120` | Requests a minute from one network address, 0 to 100000. `0` is no limit |
+| `--client-ip-header` | `KOEHASHI_CLIENT_IP_HEADER` | `X-Real-IP` if `RAILWAY_PUBLIC_DOMAIN` is set, otherwise none | Header in which a trusted proxy names the visitor's address |
 | `--max-live-turns` | `KOEHASHI_MAX_LIVE_TURNS` | `10` | Recordings one live server accepts, 1 to 40 |
 | `--max-live-sessions` | `KOEHASHI_MAX_LIVE_SESSIONS` | `5` | Real-time sessions one live server opens, 1 to 40 |
 | `--max-session-seconds` | `KOEHASHI_MAX_SESSION_SECONDS` | `120` | The page ends a real-time session after this, 1 to 600 |
 | `--realtime-model` | `KOEHASHI_REALTIME_MODEL` | `iris.5.glance` | Recognition model of the real-time page |
 | `--avatar` | `KOEHASHI_AVATAR` | `on` | `off` opens real-time sessions without the avatar; replies are then text only |
-| `--out FOLDER` | | a dated folder in `runs/` | Where `record.json` goes |
+| `--out FOLDER` | | a dated folder in `runs/` | Where `record.json` goes. With separate visitors in live mode, each has a folder in it |
+| | `KOEHASHI_EVENTS_DIR` | `runs/` | Folder for the events, also of the clip command |
 | | `KOEHASHI_KEY_SOURCE` | | `process` ignores the key saved in Windows |
 | | `SIGN_SPEAK_BASE_URL` | the official address | A test stub on this computer. Any other address is refused, and the key saved in Windows is never sent to a stub |
 
@@ -189,6 +199,41 @@ These two checks show that the command and the recognition on the real-time page
 - Every upload is deleted at Sign-Speak after its step, also after a failure or a cancel. Sign-Speak keeps deleted files for up to 14 days and job results for 30 days, and its terms let it use content to train its models.
 - Stop the server with Ctrl+C. It cancels an open turn and deletes its upload first. If the program is killed instead, the ids of files still to delete are in the record.
 
+## Events
+
+The app writes down what happens, to show how people use it: one JSON line for each event in `runs/<date>/events.jsonl` (UTC date). The server also prints each line, so that a hosting log has them. The clip command only writes them to the file.
+
+**An event never holds** words that were spoken, signed or typed, recordings, notes, file names, keys, the access code, links, cookies or network addresses. Every event and its fields are listed in `app/events.py`, and anything else is dropped. The text records above are separate and unchanged.
+
+Every line has `schema` (`koehashi-event`), `v` (1), `seq` (1, 2, 3… in one run of the program), `ts` (UTC), `run` (a random name of that run), `mode` (`mock` or `live`) and `event`. In mock mode, costs are what the made-up lengths would cost live.
+
+| Event | Fields | When |
+| --- | --- | --- |
+| `server.start` | limits, `access_code` and `separate_visitors` (yes or no) | The server is ready |
+| `page.view` | `path` | A page was opened, after the access code |
+| `login.ok`, `login.fail` | | An access code was tried |
+| `turn.received` | `side`, `bytes` | A recording arrived |
+| `reply.sent` | `chars` | The hearing person's words reached the Deaf page |
+| `turn.completed` | `side`, `relative_score`, `stop_to_final_ms`, `billed_seconds`, `cost_usd`, `empty` | The text of a signed turn is ready to check, or the avatar of a spoken turn is ready. `stop_to_final_ms` runs from the arrival of the recording to its text |
+| `signer.approved`, `signer.discarded` | `edited` for approved | The signer decided |
+| `turn.spoken` | `billed_seconds`, `cost_usd` | The voice for an approved text is ready |
+| `turn.failed`, `turn.canceled` | `side`, and `hop` and `code`, or `phase` | A turn ended early |
+| `cleanup.done` | `deleted`, `failed` | Uploads were deleted |
+| `realtime.session_opened`, `realtime.session_failed` | `code` for failed | The server got permission for a real-time session, or not |
+| `limit.reached` | `limit` | No more live turns, live sessions or conversations |
+| `rate_limited` | | An address made too many requests. Told once a minute for each address |
+| `clip.run` | `outcome`, `relative_score`, `billed_seconds`, `cost_usd` | The clip command finished |
+| `consent.given`, `device.failed`, `record.start`, `record.stop`, `review.edit`, `approve.click` (`edited`), `discard.click`, `reply.click` (`chars`), `avatar.play`, `session.end`, `record.save` | `path` | Reported by a page |
+| `realtime.session_closed` (`reason`), `realtime.avatar_requested`, `realtime.avatar_done` (`outcome`) | `path` | Reported by the real-time page, because its video does not pass through this server |
+
+Pages report to `POST /events`, which accepts only the events in the last two rows. A visitor with technical skill could send false ones, so trust the server's own events more.
+
+```
+python -m app.events_summary runs/2026-12-30/events.jsonl
+```
+
+This prints the counts, the errors, and a funnel from opening a page to replying. It counts actions, not people. It also reads a saved hosting log, and leaves out lines that are not events.
+
 ## When something goes wrong
 
 - The page or command names the step that failed. No text is made up, and the text so far stays.
@@ -196,12 +241,14 @@ These two checks show that the command and the recognition on the real-time page
 - An upload gets 60 seconds to become ready and a job gets 5 minutes. A job that takes longer is canceled; work already done may be billed.
 - If the deletion of an upload cannot be confirmed, the page or command says so.
 - If an account cannot use the real-time avatar, a session may fail to open. `--avatar off` tests recognition alone.
+- "Too many requests": wait a minute, or raise `--max-requests`.
 - "This server does not answer to this address": the host name is not in `--allowed-host`.
 
 ## Limits
 
 - **The two turn pages of this combined app and the avatar on its real-time page have not been run live yet.** Its clip command and the recognition on its real-time page have, [with one prerecorded clip each](#live-checks-of-the-combined-app). The other live results above and in the [README](README.md) come from the earlier separate programs.
-- A server holds one conversation, shared by everyone who can open it.
+- With separate visitors, both pages must be open in the same browser, and nobody can invite another device.
+- The limit on requests does not stop an attack from many addresses, and large uploads from many people at once can use up the memory of a small server.
 - The two pages are turn-based: each turn waits for Sign-Speak. The real-time page has no speech input; the hearing person types.
 - The avatar is AI, not a human interpreter. No signer has checked its signing, and nobody approves it before it is shown.
 - The relative score helps compare results. It does not say whether the text is right.
@@ -225,9 +272,12 @@ python -m unittest tests.test_realtime
 python -m unittest tests.test_clip
 python -m unittest tests.test_server
 python -m unittest tests.test_repository
+python -m unittest tests.test_events
+python -m unittest tests.test_public
 node --test tests/realtime_state.test.mjs
 python -m tests.browser_pages
 python -m tests.browser_realtime
+python -m tests.browser_events
 ```
 
 The browser checks need Edge or Chrome and use a fake camera and microphone. Some clip tests need ffmpeg, and the rules of the real-time page need Node. What is missing is skipped.

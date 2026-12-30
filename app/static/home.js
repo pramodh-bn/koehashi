@@ -3,7 +3,13 @@ const badge = document.getElementById('mode-badge');
 try {
   const answer = await fetch('/config');
   if (!answer.ok) throw new Error();
-  const live = (await answer.json()).mode === 'live';
+  const config = await answer.json();
+  const live = config.mode === 'live';
+  if (config.separate_visitors) {
+    document.getElementById('where').textContent = 'in two windows of the same browser';
+    document.getElementById('sharing').textContent = 'Your conversation is only in this browser. Other visitors have their own, and cannot see yours.';
+    if (!live) document.getElementById('kept').textContent = 'It does not save the text of the two pages either.';
+  }
   banner.className = `banner ${live ? 'live' : 'mock'}`;
   badge.className = `badge ${live ? 'live' : 'mock'}`;
   badge.textContent = live ? 'LIVE' : 'MOCK';

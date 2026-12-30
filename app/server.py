@@ -8,7 +8,8 @@
     python -m app.server            offline stand-in (default)
     python -m app.server --live     real Sign-Speak, uses credit
 
-A server holds one conversation, shared by everyone who may open it. See RUN.md.
+On this computer only, a server holds one conversation. A server that others can
+reach keeps one for each visitor. What happens is told as events. See RUN.md.
 """
 
 import argparse
@@ -27,18 +28,20 @@ import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import keys, realtime
-from .conversation import KEPT_TURNS, MAX_APPROVED, MAX_RECORDING_SECONDS, Conversation, Refused
+from . import events, keys, limits, realtime
+from .conversation import KEPT_TURNS, MAX_APPROVED, MAX_RECORDING_SECONDS, Conversation, Refused, Sent
 from .mock_vendor import MOCK_KEY, MockSignSpeak
 from .steps import write_record
 from .vendor import Client
+from .visitors import Separate, Shared
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 RUNS = Path(__file__).resolve().parent.parent / "runs"
 PAGES = {"/": "index.html", "/speaker": "speaker.html", "/deaf": "deaf.html", "/realtime": "realtime.html"}
 FILES = {"/" + name: name for name in (
-    "app.css", "home.js", "login.js", "page.js", "capture.js", "speaker.js", "deaf.js",
+    "app.css", "events.js", "home.js", "login.js", "page.js", "capture.js", "speaker.js", "deaf.js",
     "realtime.js", "realtime-call.js", "realtime-state.js", "realtime-record.js", "realtime-mock.js")}
+NOT_COUNTED = ("/health", "/state/speaker", "/state/deaf")  # what hosting services and open pages ask all the time
 BEFORE_LOGIN = ("/app.css", "/login.js")
 DEVICES = {"/speaker": "camera=(), microphone=(self)", "/deaf": "camera=(self), microphone=()",
            "/realtime": "camera=(self), microphone=()"}
@@ -97,7 +100,7 @@ class Gate:
         return None
 
 
-def make_handler(conversation, sessions, gate, allowed_hosts, public):
+def make_handler(visitors, sessions, gate, allowed_hosts, public, limit, client_ip_header, emit):
     hosts = ("localhost", "127.0.0.1", *allowed_hosts)
     api = urllib.parse.urlsplit(sessions.public["calls_url"])
     live = sessions.public["mode"] == "live"
@@ -114,7 +117,7 @@ def make_handler(conversation, sessions, gate, allowed_hosts, public):
         sys_version = ""
         timeout = 60  # a connection that says nothing must not be held forever
 
-        def _send(self, status, content_type, body, page="", cookie=None):
+        def _send(self, status, content_type, body, page="", cookie=None, wait=0):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
@@ -125,19 +128,21 @@ def make_handler(conversation, sessions, gate, allowed_hosts, public):
             self.send_header("X-Content-Type-Options", "nosniff")
             if cookie:
                 self.send_header("Set-Cookie", cookie)
+            if wait:
+                self.send_header("Retry-After", str(wait))
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
 
-        def _json(self, status, data, cookie=None):
-            self._send(status, "application/json; charset=utf-8", json.dumps(data).encode("utf-8"), cookie=cookie)
+        def _json(self, status, data, **more):
+            self._send(status, "application/json; charset=utf-8", json.dumps(data).encode("utf-8"), **more)
 
         def _refuse(self, status, code, message, **more):
             self._json(status, {"error": {"code": code, "message": message, **more}})
 
-        def _file(self, status, name, page=""):
+        def _file(self, status, name, page="", cookie=None):
             file = STATIC_DIR / name
-            self._send(status, TYPES[file.suffix], file.read_bytes(), page)
+            self._send(status, TYPES[file.suffix], file.read_bytes(), page, cookie)
 
         def _knows_host(self):
             """Other websites must not reach this server through the browser,
@@ -150,8 +155,34 @@ def make_handler(conversation, sessions, gate, allowed_hosts, public):
         def _may_enter(self):
             return gate.is_open_to(self.headers.get("Cookie"))
 
+        def _conversation(self):
+            return visitors.find(self.headers.get("Cookie"))
+
+        def _asks_too_often(self):
+            """Answers with 429 if this address made too many requests."""
+            who = limits.address(self.client_address[0], self.headers.get(client_ip_header) if client_ip_header else None)
+            wait = limit.wait(who)
+            if wait:
+                if limit.is_news(who):
+                    emit("rate_limited")
+                self._json(429, {"error": {"code": "too_many_requests", "message": "Too many requests from your network. "
+                                           "Please wait %d seconds and try again." % wait}}, wait=wait)
+            return bool(wait)
+
+        def _page(self, path):
+            cookie = visitors.new_cookie(self.headers.get("Cookie"))
+            if cookie and self.headers.get("X-Forwarded-Proto") == "https":
+                cookie += "; Secure"
+            if self.command == "GET":
+                emit("page.view", path=path)
+            self._file(200, PAGES[path], path, cookie)
+
         def do_GET(self):
             path = urllib.parse.urlsplit(self.path).path
+            if path in NOT_COUNTED or not self._asks_too_often():
+                self._answer_get(path)
+
+        def _answer_get(self, path):
             media = re.fullmatch(r"/media/(\d{1,6})/(avatar\.mp4|speech\.mp3)", path)
             if path == "/health":  # says nothing, and hosting services ask under their own host name
                 self._json(200, {"status": "ok"})
@@ -163,7 +194,7 @@ def make_handler(conversation, sessions, gate, allowed_hosts, public):
                 else:
                     self._refuse(401, "code_needed", "Reload this page and enter the access code.")
             elif path in PAGES:
-                self._file(200, PAGES[path], path)
+                self._page(path)
             elif path in FILES and not (live and path == "/realtime-mock.js"):
                 self._file(200, FILES[path])
             elif path == "/config":
@@ -171,8 +202,8 @@ def make_handler(conversation, sessions, gate, allowed_hosts, public):
             elif path == "/realtime/config":
                 self._json(200, sessions.public)
             elif path in ("/state/speaker", "/state/deaf"):
-                self._json(200, conversation.view(path.rpartition("/")[2]))
-            elif media and (data := conversation.media(int(media.group(1)), media.group(2))):
+                self._json(200, self._conversation().view(path.rpartition("/")[2]))
+            elif media and (data := self._conversation().media(int(media.group(1)), media.group(2))):
                 self._send(200, MEDIA_TYPES[media.group(2)], data)
             else:
                 self._refuse(404, "not_found", "Path not found.")
@@ -182,6 +213,9 @@ def make_handler(conversation, sessions, gate, allowed_hosts, public):
         def do_POST(self):
             self._unread = True
             try:
+                if self._asks_too_often():
+                    self._skip_body()
+                    return
                 self._answer_post(urllib.parse.urlsplit(self.path).path)
             except Refused as err:
                 if self._unread:
@@ -198,18 +232,23 @@ def make_handler(conversation, sessions, gate, allowed_hosts, public):
                 raise Refused(403, "wrong_origin", "This can only be done from this app's pages.")
             if path == "/login":
                 cookie = gate.enter(self._field(self._body(MAX_JSON_BYTES), "code"))
+                emit("login.ok" if cookie else "login.fail")
                 if not cookie:
                     raise Refused(403, "wrong_code", "That is not the access code.")
-                self._json(200, {"status": "ok"}, cookie + ("; Secure" if origin.startswith("https:") else ""))
+                self._json(200, {"status": "ok"}, cookie=cookie + ("; Secure" if origin.startswith("https:") else ""))
                 return
             if not self._may_enter():
                 raise Refused(401, "code_needed", "Reload this page and enter the access code.")
+            if path == "/events":
+                self._event(self._body(events.MAX_PAGE_EVENT_BYTES))
+                return
             if path == "/realtime/session":
                 self._body(MAX_JSON_BYTES)  # nothing in it can change the session
                 self._json(200, sessions.open())
                 return
             if path == "/turns":
-                self._json(201, {"turn": conversation.start(self._field(self._body(MAX_JSON_BYTES), "side"))})
+                side = self._field(self._body(MAX_JSON_BYTES), "side")
+                self._json(201, {"turn": visitors.claim(self.headers.get("Cookie")).start(side)})
                 return
             found = re.fullmatch(r"/turns/(\d{1,6})/(recording|approve|cancel)", path)
             if not found:
@@ -218,17 +257,26 @@ def make_handler(conversation, sessions, gate, allowed_hosts, public):
             if action == "recording":
                 self._recording(number)
             elif action == "approve":
-                conversation.approve(number, self._field(self._body(MAX_JSON_BYTES), "text"))
+                self._conversation().approve(number, self._field(self._body(MAX_JSON_BYTES), "text"))
             else:
                 self._body(MAX_JSON_BYTES)
-                conversation.cancel(number)
+                self._conversation().cancel(number)
             self._json(202, {"turn": number})
+
+        def _event(self, body):
+            try:
+                name, fields = events.from_page(body)
+            except ValueError:
+                raise Refused(400, "bad_event", "This is not an event of these pages.") from None
+            emit(name, **fields)
+            self._json(202, {"status": "ok"})
 
         def _recording(self, number):
             kind = (self.headers.get("Content-Type") or "").partition(";")[0].strip().lower()
             if kind not in RECORDINGS:
                 raise Refused(415, "bad_recording", "This type of recording is not supported.")
             check, side, limit = RECORDINGS[kind]
+            conversation = self._conversation()
             if conversation.view(side)["acting"] != side:
                 raise Refused(409, "not_now", "This turn has moved on or was closed.")
             data = self._body(limit)
@@ -277,24 +325,38 @@ class Server(ThreadingHTTPServer):
 
 
 class App:
-    """The running program: conversation, real-time sessions, web server and, in mock mode, the stand-in."""
+    """The running program: conversations, real-time sessions, web server and, in mock mode, the stand-in.
+
+    With `separate`, each visitor has a conversation, and save_visitor(visitor, text) gets the records of live ones.
+    """
 
     def __init__(self, live, key=None, base_url=keys.OFFICIAL_BASE_URL, host="127.0.0.1", port=0, allowed_hosts=(),
                  access_code=None, max_live_turns=10, max_live_sessions=5, max_session_seconds=120,
-                 model=realtime.DEFAULT_MODEL, avatar=True, save=lambda text: None, poll_seconds=1.0):
+                 model=realtime.DEFAULT_MODEL, avatar=True, save=lambda text: None, separate=False,
+                 save_visitor=lambda visitor, text: None, max_requests=0, client_ip_header="", emit=events.ignore, poll_seconds=1.0):
         self.stand_in = None
         self.sessions = realtime.Sessions(base_url, Client(key, base_url, timeout=15) if live else None, model, avatar,
-                                          max_live_sessions, max_session_seconds)
+                                          max_live_sessions, max_session_seconds, emit)
         if not live:
             self.stand_in = MockSignSpeak(SAMPLES)
             base_url, key, poll_seconds = self.stand_in.base_url, MOCK_KEY, 0.2
-        self.conversation = Conversation(lambda sleep: Client(key, base_url, poll_seconds=poll_seconds, sleep=sleep),
-                                         mock=not live, max_live_turns=max_live_turns, save=save)
+        sent = Sent()
+
+        def conversation(save):
+            return Conversation(lambda sleep: Client(key, base_url, poll_seconds=poll_seconds, sleep=sleep), mock=not live,
+                                max_live_turns=max_live_turns, save=save, emit=emit, sent=sent)
+
+        def of_visitor(name):
+            """A mock record of a stranger is of no use to anyone, so only live ones are kept."""
+            return conversation((lambda text: save_visitor(name, text)) if live else (lambda text: None))
+        self.conversation = None if separate else conversation(save)  # the shared one
+        self.visitors = Separate(of_visitor, emit) if separate else Shared(self.conversation)
         public = {"mode": "live" if live else "mock", "max_recording_seconds": MAX_RECORDING_SECONDS,
-                  "max_text": MAX_APPROVED, "max_live_turns": max_live_turns if live else None}
+                  "max_text": MAX_APPROVED, "max_live_turns": max_live_turns if live else None,
+                  "separate_visitors": separate}
         try:
-            self.server = Server((host, port), make_handler(self.conversation, self.sessions, Gate(access_code),
-                                                            allowed_hosts, public))
+            self.server = Server((host, port), make_handler(self.visitors, self.sessions, Gate(access_code), allowed_hosts, public,
+                                                            limits.RateLimit(max_requests), client_ip_header, emit))
         except OSError:
             if self.stand_in:
                 self.stand_in.close()
@@ -302,7 +364,7 @@ class App:
         self.address = "http://localhost:%d" % self.server.server_address[1]
 
     def close(self):
-        self.conversation.close()
+        self.visitors.close()
         self.server.server_close()
         if self.stand_in:
             self.stand_in.close()
@@ -322,6 +384,12 @@ def one_of(*choices):
             raise argparse.ArgumentTypeError("must be one of: " + ", ".join(choices))
         return text
     return read
+
+
+def header_name(text):
+    if not re.fullmatch(r"[A-Za-z0-9-]{0,64}", text):
+        raise argparse.ArgumentTypeError("must be the name of a header, such as X-Real-IP")
+    return text
 
 
 def host_names(text):
@@ -351,6 +419,11 @@ def read_options(argv, environ):
     option("--max-session-seconds", "KOEHASHI_MAX_SESSION_SECONDS", "120", number(1, 600), "the page ends a session after this")
     option("--realtime-model", "KOEHASHI_REALTIME_MODEL", realtime.DEFAULT_MODEL, one_of(*realtime.MODELS), "real-time model")
     option("--avatar", "KOEHASHI_AVATAR", "on", one_of("on", "off"), "signing avatar in real-time sessions")
+    option("--visitors", "KOEHASHI_VISITORS", "", one_of("", "shared", "separate"), "shared: one conversation for everyone; "
+           "separate: one for each browser. Without a choice, separate if other computers can reach this server")
+    option("--max-requests", "KOEHASHI_MAX_REQUESTS", "120", number(0, 100000), "requests a minute from one address; 0 is no limit")
+    option("--client-ip-header", "KOEHASHI_CLIENT_IP_HEADER", "X-Real-IP" if environ.get("RAILWAY_PUBLIC_DOMAIN") else "",
+           header_name, "header in which a trusted proxy in front of this server names the visitor's address")
     parser.add_argument("--out", type=Path, help="folder for record.json (default: a dated folder in runs)")
     args = parser.parse_args(argv)
 
@@ -358,9 +431,11 @@ def read_options(argv, environ):
     if mode not in ("mock", "live"):
         parser.error("KOEHASHI_MODE must be mock or live")
     args.live = args.live or mode == "live"
+    public = args.host != "127.0.0.1" or bool(args.allowed_host)
+    args.visitors = args.visitors or ("separate" if public else "shared")
     if args.access_code and len(args.access_code) < MIN_CODE:
         parser.error("the access code must have at least %d characters" % MIN_CODE)
-    if args.live and not args.access_code and (args.host != "127.0.0.1" or args.allowed_host):
+    if args.live and not args.access_code and public:
         parser.error("live mode that others can reach needs an access code: set --access-code or KOEHASHI_ACCESS_CODE")
     return parser, args
 
@@ -379,10 +454,14 @@ def main(argv=None, environ=os.environ, user_env_reader=keys.read_windows_user_e
 
     mode = "live" if args.live else "mock"
     out = args.out or RUNS / (time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + mode)
+    separate = args.visitors == "separate"
+    bus = events.EventBus(mode)
+    bus.subscribe(events.EventLog(events.folder(environ), sys.stdout))
     try:
         app = App(args.live, key, base_url, args.host, args.port, args.allowed_host, args.access_code or None,
                   args.max_live_turns, args.max_live_sessions, args.max_session_seconds, args.realtime_model,
-                  args.avatar == "on", lambda text: write_record(out, text))
+                  args.avatar == "on", lambda text: write_record(out, text), separate,
+                  lambda visitor, text: write_record(out / visitor, text), args.max_requests, args.client_ip_header, bus.emit)
     except OSError:
         parser.error("port %d is in use; choose another with --port" % args.port)
     print("koehashi: %s mode. Open %s/" % (mode.upper(), app.address), flush=True)
@@ -392,7 +471,14 @@ def main(argv=None, environ=os.environ, user_env_reader=keys.read_windows_user_e
     if args.live:
         print("koehashi: live use costs Sign-Speak credit; this server accepts at most %d turns, and %d real-time sessions "
               "of %d s." % (args.max_live_turns, args.max_live_sessions, args.max_session_seconds), flush=True)
-    print("koehashi: the text record is kept in %s" % (out / "record.json"), flush=True)
+    if separate:
+        print("koehashi: each visitor has their own conversation. %s" % (
+            "Their text records are kept in %s" % out if args.live else "Their text is not saved."), flush=True)
+    else:
+        print("koehashi: the text record is kept in %s" % (out / "record.json"), flush=True)
+    print("koehashi: events, without any text, are kept in a dated folder in %s, and follow here." % events.folder(environ), flush=True)
+    bus.emit("server.start", access_code=bool(args.access_code), separate_visitors=separate, max_live_turns=args.max_live_turns,
+             max_live_sessions=args.max_live_sessions, max_session_seconds=args.max_session_seconds, max_requests=args.max_requests)
 
     def stop(_signal, _frame):
         raise KeyboardInterrupt

@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 
+from .events import ignore
 from .vendor import error_code, retry_after
 
 MODELS = ("iris.5.glimpse", "iris.5.glance", "iris.5.view", "iris.5.gaze")
@@ -152,11 +153,13 @@ class MockMinter:
 class Sessions:
     """Opens sessions for the page, and counts live ones so that spending stays bounded."""
 
-    def __init__(self, base_url, client=None, model=DEFAULT_MODEL, avatar=True, max_sessions=5, max_seconds=120):
+    def __init__(self, base_url, client=None, model=DEFAULT_MODEL, avatar=True, max_sessions=5, max_seconds=120,
+                 emit=ignore):
         self._live = client is not None
         session = session_config(model, avatar)
         self._minter = LiveMinter(client, session) if self._live else MockMinter(session)
         self._max_sessions = max_sessions
+        self._emit = emit
         self._lock = threading.Lock()
         self._used = 0  # includes requests still being answered
         self._authorized = 0
@@ -168,9 +171,11 @@ class Sessions:
     def open(self):
         """What the page needs to place one call, or RealtimeError."""
         if not self._live:
+            self._emit("realtime.session_opened")
             return self._minter.mint()
         with self._lock:
             if self._used >= self._max_sessions:
+                self._emit("limit.reached", limit="live_sessions")
                 raise RealtimeError("session_limit_reached", 429)
             self._used += 1
         try:
@@ -178,12 +183,15 @@ class Sessions:
         except BaseException as err:
             with self._lock:
                 self._used -= 1
-            log("session request failed: %s" % getattr(err, "code", "internal_error"))
+            code = getattr(err, "code", "internal_error")
+            log("session request failed: %s" % code)
+            self._emit("realtime.session_failed", code=code)
             raise
         with self._lock:
             self._authorized += 1
             log("%s live session %d of at most %d authorized"
                 % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), self._authorized, self._max_sessions))
+        self._emit("realtime.session_opened")
         return session
 
 

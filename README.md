@@ -36,14 +36,15 @@ This is far too little to say how well IRIS 5 understands signing, and we make n
 
 - The avatar is AI, not a human interpreter. No fluent signer has checked its signing.
 - Every step can be wrong. The relative score that Sign-Speak returns does not say whether the text is right.
-- A server holds **one conversation, shared by everyone who can open it**. There are no separate rooms.
+- On your own computer, a server holds **one conversation, shared by everyone who can open it**. A public server keeps **one for each browser**, so there both pages must be open in the same browser. Nobody can invite another device yet.
 - It is a prototype. Do not use it where a mistake could hurt someone, such as in medical or legal situations.
 
 ## Privacy
 
 - The Sign-Speak key stays on the server. The browser gets only a secret that opens one real-time session and expires after a minute.
 - Recordings are held in memory and never written to disk, and each upload to Sign-Speak is deleted after its step. Sign-Speak keeps deleted files for up to 14 days and job results for 30 days, and its terms let it use content to train its models. The pages explain that Sign-Speak may keep and use a recording before a camera or microphone is turned on.
-- Only a text record is saved, on the computer that runs the app.
+- Only a text record is saved, on the computer that runs the app. A public server in mock mode does not save even that.
+- To learn how people use it, the app counts events such as opened pages, pressed buttons, times, scores, costs and errors. They hold no words, names, keys, links or network addresses. [RUN.md](RUN.md#events) lists them.
 
 ## Where things are
 
