@@ -100,6 +100,18 @@ class OptionTests(unittest.TestCase):
         self.options("--live")  # on this computer it does not
         self.options("--live", "--host", "0.0.0.0", "--access-code", CODE)
 
+    def test_live_is_open_to_everyone_only_on_purpose(self):
+        public = {"KOEHASHI_MODE": "live", "RAILWAY_PUBLIC_DOMAIN": "a.example"}
+        self.assertEqual(self.options().open_live, "no")
+        for value in ("", "no"):
+            self.assertIn("needs an access code", self.refused(**public, KOEHASHI_OPEN_LIVE=value))
+        for value in ("on", "true", "YES"):
+            self.assertIn("no, yes", self.refused(**public, KOEHASHI_OPEN_LIVE=value))
+        args = self.options(**public, KOEHASHI_OPEN_LIVE="yes")
+        self.assertEqual((args.live, args.access_code, args.visitors), (True, "", "separate"))
+        self.assertEqual(self.options(**public, KOEHASHI_OPEN_LIVE="yes", KOEHASHI_ACCESS_CODE=CODE).access_code, CODE)  # a code still counts
+        self.assertIn("only works on this computer", self.refused("--clip-preview", **public, KOEHASHI_OPEN_LIVE="yes"))
+
     def test_unreviewed_clips_are_never_shown_to_others(self):
         self.assertFalse(self.options().clip_preview)
         self.assertFalse(self.options(KOEHASHI_CLIP_PREVIEW="on").clip_preview)  # a hosting service cannot turn it on by a variable
