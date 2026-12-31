@@ -425,6 +425,8 @@ def read_options(argv, environ):
     option("--allowed-host", "KOEHASHI_ALLOWED_HOST", environ.get("RAILWAY_PUBLIC_DOMAIN") or "", host_names,
            "public host names of this server, separated by commas")
     option("--access-code", "KOEHASHI_ACCESS_CODE", "", str, "code people must enter first; at least %d characters" % MIN_CODE)
+    option("--open-live", "KOEHASHI_OPEN_LIVE", "no", one_of("no", "yes"), "yes: anyone who can reach this server may use live mode, "
+           "and spend credit, without an access code")
     option("--max-live-turns", "KOEHASHI_MAX_LIVE_TURNS", "10", number(1, KEPT_TURNS), "recordings one live server accepts")
     option("--max-live-sessions", "KOEHASHI_MAX_LIVE_SESSIONS", "5", number(1, 40), "real-time sessions one live server opens")
     option("--max-session-seconds", "KOEHASHI_MAX_SESSION_SECONDS", "120", number(1, 600), "the page ends a session after this")
@@ -448,8 +450,9 @@ def read_options(argv, environ):
     args.visitors = args.visitors or ("separate" if public else "shared")
     if args.access_code and len(args.access_code) < MIN_CODE:
         parser.error("the access code must have at least %d characters" % MIN_CODE)
-    if args.live and not args.access_code and public:
-        parser.error("live mode that others can reach needs an access code: set --access-code or KOEHASHI_ACCESS_CODE")
+    if args.live and not args.access_code and public and args.open_live != "yes":
+        parser.error("live mode that others can reach needs an access code: set --access-code or KOEHASHI_ACCESS_CODE. "
+                     "To let anyone spend credit without one, set KOEHASHI_OPEN_LIVE to yes")
     if args.clip_preview and public:
         parser.error("--clip-preview shows ASL that nobody fluent has checked, so it only works on this computer: "
                      "leave out --host 0.0.0.0 and --allowed-host")

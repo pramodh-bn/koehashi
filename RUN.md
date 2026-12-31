@@ -111,7 +111,7 @@ The `Dockerfile` runs the web server on any container host. These steps are for 
 1. Create a service from this repository and choose the branch. Railway finds the `Dockerfile` by itself. No Railway configuration file is needed.
 2. In **Variables**, set:
    - `KOEHASHI_MODE` to `mock`
-   - `KOEHASHI_ACCESS_CODE` only if the server should not be open to everyone. It needs at least 8 characters, and everyone must enter it before they see anything. Give it only to people who may take part, and do not put it in the repository. Live mode on a public address always needs one.
+   - `KOEHASHI_ACCESS_CODE` only if the server should not be open to everyone. It needs at least 8 characters, and everyone must enter it before they see anything. Give it only to people who may take part, and do not put it in the repository. Live mode on a public address needs one, unless you open it to everyone on purpose (see below).
 3. In **Settings**, generate a public domain, set the health check path to `/health`, and keep **one replica**. The conversations are in the server's memory, and a second replica would not know them.
 4. Deploy again, so that the server learns its public name from `RAILWAY_PUBLIC_DOMAIN`. With your own domain, set `KOEHASHI_ALLOWED_HOST` to it.
 5. Open the HTTPS address, enter the code if you set one, and check that the banner says **MOCK MODE**.
@@ -126,7 +126,7 @@ What to know about a hosted server:
 - The events of the server are in its log. `railway logs` shows them, and [the summary](#events) can read a saved log.
 - A restart or a new deployment ends all conversations, removes the records and events saved on the server, and asks everyone for the access code again, if there is one.
 - In mock mode, recordings from the two pages go to that server, stay in memory and are dropped. On the real-time page, the camera picture does not leave the browser.
-- Live mode on a public address needs `KOEHASHI_MODE=live`, the key as a secret variable, and an access code; without a code, the server refuses to start. Every person with the code can then spend credit, up to the limits. Also set `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` to `90`, so that a stopping server has time to delete open uploads. Do this only after a decision of the account owner.
+- Live mode on a public address needs `KOEHASHI_MODE=live`, the key as a secret variable, and an access code; without a code, the server refuses to start. Every person with the code can then spend credit, up to the limits. To let **everyone** use live mode without a code, set `KOEHASHI_OPEN_LIVE` to `yes`. Do that only with a key that Sign-Speak itself limits to a fixed amount, because the limits of this server start again with every restart. Also set `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` to `90`, so that a stopping server has time to delete open uploads. Do this only after a decision of the account owner.
 
 To try the image on your computer:
 
@@ -145,7 +145,8 @@ An option wins over its variable, and the variable wins over the default. A valu
 | `--host` | `KOEHASHI_HOST` | `127.0.0.1` | `0.0.0.0` also answers other computers |
 | `--port` | `PORT` | `8100` | `0` takes any free port |
 | `--allowed-host` | `KOEHASHI_ALLOWED_HOST` | `RAILWAY_PUBLIC_DOMAIN`, if set | Public host names, separated by commas. All others except `localhost` and `127.0.0.1` are refused |
-| `--access-code` | `KOEHASHI_ACCESS_CODE` | none | Asked before anything else. Required for live mode with `0.0.0.0` or a public host name. Prefer the variable, because other programs can see options |
+| `--access-code` | `KOEHASHI_ACCESS_CODE` | none | Asked before anything else. Required for live mode with `0.0.0.0` or a public host name, unless `KOEHASHI_OPEN_LIVE` is `yes`. Prefer the variable, because other programs can see options |
+| `--open-live` | `KOEHASHI_OPEN_LIVE` | `no` | `yes`: live mode with a public address starts without an access code, so anyone can spend credit up to the limits. A code that is set is still asked |
 | `--visitors` | `KOEHASHI_VISITORS` | `separate` with `0.0.0.0` or a public host name, otherwise `shared` | `separate`: one conversation for each browser. `shared`: one for everyone |
 | `--max-requests` | `KOEHASHI_MAX_REQUESTS` | `120` | Requests a minute from one network address, 0 to 100000. `0` is no limit |
 | `--client-ip-header` | `KOEHASHI_CLIENT_IP_HEADER` | `X-Real-IP` if `RAILWAY_PUBLIC_DOMAIN` is set, otherwise none | Header in which a trusted proxy names the visitor's address |
