@@ -56,7 +56,7 @@ Open <http://localhost:8100/assist>, or use the link on the real-time page. A cu
 
 The desk follows fixed rules in `app/assist/desk.js`. It never guesses: a day other than Saturday is not available, and an answer that is unclear, says "not", or fits both times is asked again. An approved "yes" does not book anything; the button does.
 
-In live mode, the page opens the same kind of real-time session as the real-time page, with the same costs and limits. If recognition fails, the page says so and offers typing. It never switches to samples or to the replay. **This page has not been run live yet.**
+In live mode, the page opens the same kind of real-time session as the real-time page, with the same costs and limits. If recognition fails, the page says so and offers typing. It never switches to samples or to the replay. **It has been run live three times, but no signer has completed the delivery conversation live yet.** See [the live checks](#live-checks-of-the-combined-app).
 
 **ASL clips for the desk's 12 replies.** None exists yet, so every reply is text with the note "ASL clip pending fluent review". To add one, put `KEY.mp4` in `app/assist/clips/`, which Git ignores. After a fluent signer has checked that it says exactly the sentence in `app/assist/clips.js`, set its `status` there to `reviewed` and fill in `reviewer`, `reviewed_at` and `sha256`. If the review, the sentence, the file name or the file does not match, the page shows only the text, never another clip. Because Git ignores the folder, a copy that is deployed from the repository has no clips.
 
@@ -204,7 +204,20 @@ Each was sent once, on 2026-12-29, for about $0.07 in total. All uploads were de
 
 **Real-time page:** on 2026-12-30, a prerecorded clip was played into the page through the OBS Virtual Camera. It was not a live signer. The clip is from How2Sign (CC BY-NC 4.0), and its English is "Thank you for listening." IRIS 5 returned exactly that, 0.96 seconds after Stop, with a relative score of only 0.290. Sign-Speak counted 1.8 seconds, which is an estimated $0.0075. The session reached its 90-second limit before a reply was sent, so the avatar was not tested. Three more sessions were opened that night without a saved record, so what they returned and used is not known.
 
-These two checks show that the command and the recognition on the real-time page work, not how well IRIS 5 understands signing.
+**Koehashi Assist with a live signer:** on 2026-12-30, the owner signed on the page in one session. IRIS 5 returned text for two recordings. It read "F is for Fire Fighters", which was not the intended phrase. The signer approved both results unchanged, and both times the desk asked what they need. A typed answer in between was outside what the desk can do, and it said so. The 90-second limit ended the session during a third recording, so no delivery was changed. The cost is estimated at $0.06 to $0.10.
+
+**Koehashi Assist with prerecorded clips:** later that evening, a test script opened the page twice in a browser that showed a clip in place of the camera. It was not a live signer.
+
+| Clip | IRIS 5 returned |
+| --- | --- |
+| A How2Sign clip (CC BY-NC 4.0) whose English is "Thank you for listening." | Thank you for listening! |
+| Commons 2, "Hello1" by E5SUON (CC BY-SA 3.0), converted | Hello! |
+
+Neither clip is about a delivery. The script therefore replaced the text with "I need to change my delivery to Saturday", approved it, chose the second time with its button and confirmed it. Both times the simulated receipt showed Saturday, January 2, 2027, 2:00–4:00 PM Eastern Time (ET) as the new time, and **Start over** brought back the first booking. Each run cost an estimated $0.01.
+
+The desk's replies were text in all three sessions, because no ASL clips exist yet. The cost of these sessions was estimated, not read from Sign-Speak.
+
+These checks show that the parts work together, not how well IRIS 5 understands signing. No fluent signer has signed the delivery request live.
 
 ## What is saved, and what is deleted
 
@@ -263,8 +276,8 @@ This prints the counts, the errors, and a funnel from opening a page to replying
 
 ## Limits
 
-- **The Assist page has not been run live yet**, and its desk, order and bookings are made up. It understands only a few ways to say each thing and asks again otherwise. No fluent signer has checked its wording or its flow.
-- **The two turn pages of this combined app and the avatar on its real-time page have not been run live yet.** Its clip command and the recognition on its real-time page have, [with one prerecorded clip each](#live-checks-of-the-combined-app). The other live results above and in the [README](README.md) come from the earlier separate programs.
+- **No signer has completed the delivery conversation on the Assist page live yet.** [Its three live sessions](#live-checks-of-the-combined-app) were one attempt by a live signer, which IRIS 5 did not read as intended, and two prerecorded clips. Its desk, order and bookings are made up. It understands only a few ways to say each thing and asks again otherwise. No fluent signer has checked its wording or its flow.
+- **The two turn pages of this combined app and the avatar on its real-time page have not been run live yet.** Its clip command and the recognition on its real-time page have, [with one prerecorded clip each](#live-checks-of-the-combined-app), and so has the Assist page. The other live results above and in the [README](README.md) come from the earlier separate programs.
 - With separate visitors, both pages must be open in the same browser, and nobody can invite another device.
 - The limit on requests does not stop an attack from many addresses, and large uploads from many people at once can use up the memory of a small server.
 - The two pages are turn-based: each turn waits for Sign-Speak. The real-time page has no speech input; the hearing person types.

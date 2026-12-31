@@ -25,7 +25,13 @@ There is also a public copy in mock mode, open to anyone without an access code.
 
 ## What has been seen live
 
-**The combined app has read two prerecorded clips live. There is no result from a live signer yet.** One went through its clip command, and one through its real-time page, played into a virtual camera. IRIS 5 returned "Hello! Hello!" for a sign said to mean "hello", and "Thank you for listening." for a clip whose English is the same. **The avatar on its real-time page, its two turn pages and Koehashi Assist have not been run live yet.** [RUN.md](RUN.md#live-checks-of-the-combined-app) has the details.
+**No fluent signer has completed the delivery conversation live yet.** These are the live results of the combined app, all from 2026-12-29 and 2026-12-30:
+
+- **Koehashi Assist with a live signer:** one session. IRIS 5 returned "F is for Fire Fighters", which is not what the signer meant. The signer approved it unchanged, and the simulated desk did not guess: it asked what they need. The session reached its time limit before a request got through.
+- **Koehashi Assist with prerecorded clips:** two runs, with a clip in place of the camera. IRIS 5 returned "Thank you for listening!" and "Hello!", which fit the clips. Neither clip is about a delivery, so a test script replaced the text with a delivery request, approved it, chose a time and confirmed it. Both runs reached the simulated receipt.
+- **Clip command and real-time page:** one prerecorded clip each. IRIS 5 returned "Hello! Hello!" for a sign said to mean "hello", and "Thank you for listening." for a clip whose English is the same.
+
+**The avatar on its real-time page and its two turn pages have not been run live yet.** [RUN.md](RUN.md#live-checks-of-the-combined-app) has the details.
 
 The other results are from 2026-12-29, from the separate programs that came before the combined app:
 
