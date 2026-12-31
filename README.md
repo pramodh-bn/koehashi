@@ -1,37 +1,71 @@
 # Koehashi
 
-A hearing person and a Deaf person talk to each other, each in their own language, with [Sign-Speak IRIS 5](https://sign-speak.com). **The Deaf person decides what is said for them:** the text that IRIS 5 reads from their signing is shown to them first, and nothing is spoken until they have corrected or approved it.
+**Koehashi Assist lets a Deaf person use customer service in American Sign Language, and check every word before the service desk sees it.** [Sign-Speak IRIS 5](https://sign-speak.com) turns their signing into an English draft. They correct it, sign again or type instead. Only the text they approve is sent.
 
 Built for the Sign-Speak IRIS 5 Hackathon.
 
+**Try it now, free, with no key and nothing to install:** <https://koehashi-production.up.railway.app/assist>. Choose **REPLAY — prerecorded demo, not live recognition**, then **Next step**.
+
+**Demo film:** the link will be added here.
+
 ## What it does
 
-- **Take turns on two pages.** The hearing person speaks on one page, and an AI avatar signs the text on the other. The Deaf person signs to the camera, checks the text and approves it, and a voice says it on the hearing page.
-- **Sit at one screen, in real time.** IRIS 5 reads the signing over a live connection while the camera is on. The signer still approves the text. The hearing person types a reply, and the avatar signs it.
-- **Change a delivery: Koehashi Assist.** A Deaf customer moves a delivery at a simulated service desk, by signing or typing. They correct the text before the desk sees it, and confirm the exact time before anything is booked. Every booking is made up. A replay, labeled as one, shows how a wrong day is corrected.
+- **Change a delivery: Koehashi Assist** (`/assist`). A Deaf customer moves a delivery at a **simulated** service desk, by signing or typing. The desk follows fixed rules: it offers two exact Saturday times, never guesses one, and changes nothing until the customer confirms. Then it shows a simulated receipt. No real delivery is booked.
+- **A labeled replay** on the same page. It is scripted: the draft says Sunday on purpose, and you see how it is corrected before the desk gets it.
+- **Sit at one screen, in real time** (`/realtime`). A Deaf person signs, checks the text and approves it, and a voice says it. The hearing person types a reply, and Sign-Speak's signing avatar signs it next to the text.
+- **Take turns on two pages** (`/speaker` and `/deaf`), with speech on one side and signing on the other.
 - **Read a video file.** One command sends one short clip to IRIS 5 and prints exactly what comes back.
 
-## Try it
+## How to test it
 
-You need Python 3.12 or newer and Edge or Chrome. There is nothing to install.
+| | What you need | What is real |
+| --- | --- | --- |
+| **1. Public demo** | A browser | The pages and the approval steps. Recognition and avatar are stand-ins |
+| **2. On your computer** | Python 3.12 or newer, and Edge or Chrome | The same |
+| **3. Full version, live** | **Your own Sign-Speak secret key and credits** | IRIS 5 recognition and the signing avatar. The desk stays simulated |
+
+### 1. Public demo, no key
+
+1. Open <https://koehashi-production.up.railway.app/assist>.
+2. Choose **REPLAY — prerecorded demo, not live recognition**, then **Next step** until the end.
+3. To do it yourself, choose **Close the replay**, then **Type instead**. Type `I want to change my delivery to Saturday.`, approve it, pick a time and confirm it.
+
+This site runs in **mock mode**. It has no Sign-Speak key, so nothing done there is recognized, signed or charged. If you turn on the camera, a fixed sample marked as mock appears; your signing is not read.
+
+### 2. On your computer, no key
 
 ```
 python -m app.server
 ```
 
-Open <http://localhost:8100/>. This is **mock mode**: a stand-in on your computer plays Sign-Speak, answers with fixed samples marked as mock, recognizes and signs nothing, and costs nothing. [RUN.md](RUN.md) explains live mode, hosting, settings, costs and tests.
+Open <http://localhost:8100/assist>. This is mock mode too, and there is nothing to install.
 
-There is also a public copy in mock mode, open to anyone without an access code. It has no Sign-Speak key, so nothing done there is recognized, signed or charged. Each visitor has their own conversation.
+### 3. Full version: needs a Sign-Speak secret key
+
+**Real recognition of signing and the signing avatar work only with a Sign-Speak secret key and credits.** Get the key from Sign-Speak and set it as an environment variable for the server, which reads `os.environ["SIGN_SPEAK_API_KEY"]`. Then run:
+
+```
+python -m app.server --live --max-live-sessions 2 --max-session-seconds 90
+```
+
+- Open `/assist` for the delivery, or `/realtime` for the signing avatar.
+- **This spends credit.** We estimate about $0.25 for each minute of real-time signing and $0.60 for each minute the avatar signs. Add `--avatar off` to do without the avatar. The two limits in the command are the app's own; a restart resets the count.
+- **Keep the key on the server.** Never put it in the pages, in this repository or in a message.
+- While a session is open, the camera video goes to Sign-Speak. The page says so before the camera turns on.
+
+[RUN.md](RUN.md) explains live mode, hosting, settings, costs and the automatic tests, which need no key.
 
 ## What has been seen live
 
-**No fluent signer has completed the delivery conversation live yet.** These are the live results of the combined app, all from 2026-12-29 and 2026-12-30:
+**No fluent signer has completed the delivery conversation live yet.** These are live results of the combined app, from 2026-12-29 to 2026-12-31:
 
 - **Koehashi Assist with a live signer:** one session. IRIS 5 returned "F is for Fire Fighters", which is not what the signer meant. The signer approved it unchanged, and the simulated desk did not guess: it asked what they need. The session reached its time limit before a request got through.
 - **Koehashi Assist with prerecorded clips:** two runs, with a clip in place of the camera. IRIS 5 returned "Thank you for listening!" and "Hello!", which fit the clips. Neither clip is about a delivery, so a test script replaced the text with a delivery request, approved it, chose a time and confirmed it. Both runs reached the simulated receipt.
 - **Clip command and real-time page:** one prerecorded clip each. IRIS 5 returned "Hello! Hello!" for a sign said to mean "hello", and "Thank you for listening." for a clip whose English is the same.
+- **Real-time page with the avatar:** on 2026-12-31, with a prerecorded clip in place of the camera, IRIS 5 returned "Hello!" 1.1 seconds after Stop. The avatar then signed the typed reply "How can I help you today?". No fluent signer has checked that signing.
+- **A synthetic delivery request:** Sign-Speak's avatar was given the English "Can I change my delivery to Saturday?". Sent as a recorded file, IRIS 5 returned "Can I adjust my delivery Saturday?". The one time the same clip was shown to the live page as a camera, no text came back.
 
-**The avatar on its real-time page and its two turn pages have not been run live yet.** [RUN.md](RUN.md#live-checks-of-the-combined-app) has the details.
+**The two turn pages of the combined app have not been run live yet.** [RUN.md](RUN.md#live-checks-of-the-combined-app) has the details of the checks up to 2026-12-30.
 
 The other results are from 2026-12-29, from the separate programs that came before the combined app:
 
@@ -44,9 +78,9 @@ This is far too little to say how well IRIS 5 understands signing, and we make n
 ## Honest limits
 
 - The avatar is AI, not a human interpreter. No fluent signer has checked its signing.
-- Every step can be wrong. The relative score that Sign-Speak returns does not say whether the text is right.
+- Every step can be wrong, and IRIS 5 sometimes returns no text at all. The relative score that Sign-Speak returns does not say whether the text is right.
 - On your own computer, a server holds **one conversation, shared by everyone who can open it**. A public server keeps **one for each browser**, so there both pages must be open in the same browser. Nobody can invite another device yet.
-- The desk of Koehashi Assist is simulated and knows one order, one day and two times. Its replies are text; no ASL clips of them exist yet.
+- The desk of Koehashi Assist is simulated and knows one order, one day and two times. Its replies are text. ASL clips of them are not shown until a fluent signer has checked them; one unchecked clip can be previewed on your own computer only, with a label.
 - It is a prototype. Do not use it where a mistake could hurt someone, such as in medical or legal situations.
 
 ## Privacy
