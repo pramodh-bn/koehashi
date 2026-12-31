@@ -96,7 +96,8 @@ function setUpPreview() {
   video.setAttribute('aria-label', `${PREVIEW_LABEL}. ASL: ${PREVIEW.text}`);
   video.addEventListener('loadeddata', () => { previewWorks = true; render(); });
   video.addEventListener('error', () => { previewWorks = false; render(); }); // no clip, no panel
-  video.src = PREVIEW.file;
+  // Loaded first, because the server sends a file in one piece, and then nobody could go back to see the signing again.
+  fetch(PREVIEW.file).then((answer) => (answer.ok ? answer.blob() : null)).then((blob) => { if (blob) video.src = URL.createObjectURL(blob); }).catch(() => {});
 }
 
 function renderPreview({ desk }) {

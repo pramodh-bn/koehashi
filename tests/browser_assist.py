@@ -345,6 +345,9 @@ def check_the_private_preview(b):
     page.until("document.getElementById('preview-clip').currentTime > 0", "it does not play")
     expect([row[2:] for row in shown_clips(page)] == [[False, "ASL clip pending fluent review. Please read the text."]] * 2, "the replies changed: %s" % shown_clips(page))
     expect(page.text("btn-slot-1").endswith(ONE) and page.text("btn-slot-2").endswith(TWO), "the exact times are not there")
+    page.js("document.getElementById('preview-clip').pause(); document.getElementById('preview-clip').currentTime = 1")
+    page.until("!document.getElementById('preview-clip').seeking", "it cannot be moved")
+    expect(page.js("document.getElementById('preview-clip').currentTime") == 1, "it cannot be played again from another place")
     page.click("btn-slot-2")
     expect(not page.visible("preview") and page.js("document.getElementById('preview-clip').paused"), "it goes on after a time is chosen")
     for data, options in ((CLIP, {}), (None, {"clip_preview": True}), (b"no video", {"clip_preview": True})):
