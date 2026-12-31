@@ -60,6 +60,8 @@ In live mode, the page opens the same kind of real-time session as the real-time
 
 **ASL clips for the desk's 12 replies.** None exists yet, so every reply is text with the note "ASL clip pending fluent review". To add one, put `KEY.mp4` in `app/assist/clips/`, which Git ignores. After a fluent signer has checked that it says exactly the sentence in `app/assist/clips.js`, set its `status` there to `reviewed` and fill in `reviewer`, `reviewed_at` and `sha256`. If the review, the sentence, the file name or the file does not match, the page shows only the text, never another clip. Because Git ignores the folder, a copy that is deployed from the repository has no clips.
 
+**Private preview of one unreviewed clip.** To look at an ASL clip before a fluent signer has checked it, save it as `app/assist/clips/offer_asl.mp4` and start `python -m app.server --clip-preview`. It must say "We have two delivery times on Saturday. Which one works for you?" While the desk offers the two times, the page shows the clip with the label "PRIVATE PREVIEW — ASL not reviewed by a fluent signer". The desk's own sentences and both exact times stay on the page. This works only on this computer: with `--host 0.0.0.0` or a public host name the server refuses to start, no variable turns it on, and without the option the server does not hand out the file. The preview does not count as a review.
+
 ## Live mode
 
 Live mode uses Sign-Speak credit. Run it only when the owner of the account has approved it and the people on camera and microphone have agreed.
@@ -152,6 +154,7 @@ An option wins over its variable, and the variable wins over the default. A valu
 | `--max-session-seconds` | `KOEHASHI_MAX_SESSION_SECONDS` | `120` | The page ends a real-time session after this, 1 to 600 |
 | `--realtime-model` | `KOEHASHI_REALTIME_MODEL` | `iris.5.glance` | Recognition model of the real-time page |
 | `--avatar` | `KOEHASHI_AVATAR` | `on` | `off` opens real-time sessions without the avatar; replies are then text only |
+| `--clip-preview` | none, on purpose | off | Shows one ASL clip that no fluent signer has checked, with a label. Refused with `0.0.0.0` or a public host name. See [the Assist page](#change-a-delivery-koehashi-assist) |
 | `--out FOLDER` | | a dated folder in `runs/` | Where `record.json` goes. With separate visitors in live mode, each has a folder in it |
 | | `KOEHASHI_EVENTS_DIR` | `runs/` | Folder for the events, also of the clip command |
 | | `KOEHASHI_KEY_SOURCE` | | `process` ignores the key saved in Windows |

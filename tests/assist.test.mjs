@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as desk from '../app/assist/desk.js';
 import * as f from '../app/assist/flow.js';
-import { CLIPS, whyNoClip } from '../app/assist/clips.js';
+import { CLIPS, PREVIEW, PREVIEW_LABEL, whyNoClip } from '../app/assist/clips.js';
 import { STEPS } from '../app/assist/replay.js';
 
 const OLD = 'Wednesday, December 30, 2026, 9:00–11:00 AM Eastern Time (ET)';
@@ -241,6 +241,15 @@ test('there are twelve replies, whole sentences, the same in the manifest and at
         : /Saturday, January 2, 2027, between 2:00 and 4:00 in the afternoon, Eastern Time/, key);
     }
   }
+});
+
+test('the preview sentence is not a reply of the desk and is never called reviewed', () => {
+  assert.deepEqual(PREVIEW, { text: 'We have two delivery times on Saturday. Which one works for you?', file: '/assist/clips/offer_asl.mp4',
+    status: 'pending_review', reviewer: null, reviewed_at: null, sha256: null });
+  assert.equal(PREVIEW_LABEL, 'PRIVATE PREVIEW — ASL not reviewed by a fluent signer');
+  assert.ok(!('offer_asl' in CLIPS) && !('offer_asl' in desk.SENTENCES));
+  assert.equal(whyNoClip('offer_asl', PREVIEW.text, { offer_asl: PREVIEW }), 'pending_review');
+  assert.deepEqual(desk.SLOTS.map((s) => s.weekday), ['Saturday', 'Saturday']); // what the sentence says
 });
 
 test('a clip plays only when it was reviewed and says exactly this', () => {

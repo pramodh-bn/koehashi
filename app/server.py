@@ -101,7 +101,7 @@ class Gate:
         return None
 
 
-def make_handler(visitors, sessions, gate, allowed_hosts, public, limit, client_ip_header, emit, assist_folder):
+def make_handler(visitors, sessions, gate, allowed_hosts, public, limit, client_ip_header, emit, assist_folder, clip_preview=False):
     hosts = ("localhost", "127.0.0.1", *allowed_hosts)
     api = urllib.parse.urlsplit(sessions.public["calls_url"])
     live = sessions.public["mode"] == "live"
@@ -201,14 +201,14 @@ def make_handler(visitors, sessions, gate, allowed_hosts, public, limit, client_
                 self._page(path)
             elif path in assist.FILES:
                 self._file(200, assist.FILES[path], folder=assist_folder)
-            elif clip := assist.clip(assist_folder, path):
+            elif clip := assist.clip(assist_folder, path, clip_preview):
                 self._send(200, "video/mp4", clip)
             elif path in FILES and not (live and path == "/realtime-mock.js"):
                 self._file(200, FILES[path])
             elif path == "/config":
                 self._json(200, public)
             elif path == "/realtime/config":
-                self._json(200, sessions.public)
+                self._json(200, {**sessions.public, "clip_preview": True} if clip_preview else sessions.public)
             elif path in ("/state/speaker", "/state/deaf"):
                 self._json(200, self._conversation().view(path.rpartition("/")[2]))
             elif media and (data := self._conversation().media(int(media.group(1)), media.group(2))):
@@ -342,7 +342,9 @@ class App:
                  access_code=None, max_live_turns=10, max_live_sessions=5, max_session_seconds=120,
                  model=realtime.DEFAULT_MODEL, avatar=True, save=lambda text: None, separate=False,
                  save_visitor=lambda visitor, text: None, max_requests=0, client_ip_header="", emit=events.ignore, poll_seconds=1.0,
-                 assist_folder=assist.FOLDER):
+                 assist_folder=assist.FOLDER, clip_preview=False):
+        if clip_preview and (host != "127.0.0.1" or allowed_hosts):
+            raise ValueError("unreviewed clips may only be previewed on this computer")
         self.stand_in = None
         self.sessions = realtime.Sessions(base_url, Client(key, base_url, timeout=15) if live else None, model, avatar,
                                           max_live_sessions, max_session_seconds, emit)
@@ -365,7 +367,7 @@ class App:
                   "separate_visitors": separate}
         try:
             self.server = Server((host, port), make_handler(self.visitors, self.sessions, Gate(access_code), allowed_hosts, public,
-                                                            limits.RateLimit(max_requests), client_ip_header, emit, assist_folder))
+                                                            limits.RateLimit(max_requests), client_ip_header, emit, assist_folder, clip_preview))
         except OSError:
             if self.stand_in:
                 self.stand_in.close()
@@ -433,6 +435,8 @@ def read_options(argv, environ):
     option("--max-requests", "KOEHASHI_MAX_REQUESTS", "120", number(0, 100000), "requests a minute from one address; 0 is no limit")
     option("--client-ip-header", "KOEHASHI_CLIENT_IP_HEADER", "X-Real-IP" if environ.get("RAILWAY_PUBLIC_DOMAIN") else "",
            header_name, "header in which a trusted proxy in front of this server names the visitor's address")
+    parser.add_argument("--clip-preview", action="store_true", help="show the ASL clip offer_asl.mp4 with a label, although no fluent "
+                        "signer has checked it; only on this computer (no variable)")
     parser.add_argument("--out", type=Path, help="folder for record.json (default: a dated folder in runs)")
     args = parser.parse_args(argv)
 
@@ -446,6 +450,9 @@ def read_options(argv, environ):
         parser.error("the access code must have at least %d characters" % MIN_CODE)
     if args.live and not args.access_code and public:
         parser.error("live mode that others can reach needs an access code: set --access-code or KOEHASHI_ACCESS_CODE")
+    if args.clip_preview and public:
+        parser.error("--clip-preview shows ASL that nobody fluent has checked, so it only works on this computer: "
+                     "leave out --host 0.0.0.0 and --allowed-host")
     return parser, args
 
 
@@ -472,13 +479,16 @@ def main(argv=None, environ=os.environ, user_env_reader=keys.read_windows_user_e
         app = App(args.live, key, base_url, args.host, args.port, args.allowed_host, args.access_code or None,
                   args.max_live_turns, args.max_live_sessions, args.max_session_seconds, args.realtime_model,
                   args.avatar == "on", lambda text: write_record(out, text), separate,
-                  lambda visitor, text: write_record(out / visitor, text), args.max_requests, args.client_ip_header, bus.emit)
+                  lambda visitor, text: write_record(out / visitor, text), args.max_requests, args.client_ip_header, bus.emit,
+                  **({"clip_preview": True} if args.clip_preview else {}))
     except OSError:
         parser.error("port %d is in use; choose another with --port" % args.port)
     print("koehashi: %s mode. Open %s/" % (mode.upper(), app.address), flush=True)
     if args.host != "127.0.0.1" or args.allowed_host:
         print("koehashi: also answers to: %s. Access code: %s." % (", ".join(args.allowed_host) or "no other host name",
                                                                    "required" if args.access_code else "none"), flush=True)
+    if args.clip_preview:
+        print("koehashi: PRIVATE PREVIEW: the Assist page shows an ASL clip that no fluent signer has checked.", flush=True)
     if args.live:
         print("koehashi: live use costs Sign-Speak credit; this server accepts at most %d turns, and %d real-time sessions "
               "of %d s." % (args.max_live_turns, args.max_live_sessions, args.max_session_seconds), flush=True)

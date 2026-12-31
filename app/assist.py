@@ -13,12 +13,13 @@ PAGE = "/assist"
 FILES = {"/assist/" + name: name for name in ("assist.css", "clips.js", "desk.js", "flow.js", "page.js", "replay.js", "signing.js")}
 REPLIES = ("greeting", "clarify_intent", "clarify_day", "day_unavailable", "out_of_scope", "offer_1", "offer_2", "clarify_choice",
            "confirm_1", "confirm_2", "goodbye", "retry")
+PREVIEW = "offer_asl"  # an ASL clip that nobody fluent has checked; served only with --clip-preview
 
 
-def clip(folder, path):
+def clip(folder, path, preview=False):
     """The video of one reply, or None. Videos are never kept in the repository."""
     name = re.fullmatch(r"/assist/clips/(\w+)\.mp4", path)
-    if not name or name.group(1) not in REPLIES:
+    if not name or name.group(1) not in REPLIES + ((PREVIEW,) if preview else ()):
         return None
     try:
         return (folder / "clips" / (name.group(1) + ".mp4")).read_bytes()

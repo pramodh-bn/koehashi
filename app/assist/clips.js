@@ -23,6 +23,12 @@ export const CLIPS = Object.fromEntries([
   clip('retry', 'I did not catch that. Please try again, or type it.'),
 ]);
 
+// One more sentence, for a private preview only (--clip-preview, never on a public
+// server). It asks what offer_1 and offer_2 say with the exact times. It is not one
+// of the desk's replies, and nobody fluent has checked its clip.
+export const [, PREVIEW] = clip('offer_asl', 'We have two delivery times on Saturday. Which one works for you?');
+export const PREVIEW_LABEL = 'PRIVATE PREVIEW — ASL not reviewed by a fluent signer';
+
 // null if the clip of this sentence may play, else why not.
 export function whyNoClip(key, text, clips) {
   const found = Object.hasOwn(clips, key) ? clips[key] : null;

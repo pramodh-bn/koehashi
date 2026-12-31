@@ -322,6 +322,41 @@ def check_clips_are_off_as_delivered(b):
     return "every reply is text with its note, and no clip is loaded"
 
 
+def check_the_private_preview(b):
+    """The unreviewed clip of one more sentence: only on a server started for it, always labeled, only next to the two offered times."""
+    label, asks = "PRIVATE PREVIEW — ASL not reviewed by a fluent signer", "We have two delivery times on Saturday. Which one works for you?"
+
+    def page_with(data, **options):
+        folder = Path(tempfile.mkdtemp(prefix="koehashi-assist-"))
+        b.keep(SimpleNamespace(close=lambda: shutil.rmtree(folder, ignore_errors=True)))
+        shutil.copytree(assist.FOLDER, folder / "assist", ignore=shutil.ignore_patterns("clips"))
+        (folder / "assist" / "clips").mkdir()
+        if data:
+            (folder / "assist" / "clips" / "offer_asl.mp4").write_bytes(data)
+        return b.page(b.app(assist_folder=folder / "assist", **options))
+    page = page_with(CLIP, clip_preview=True)
+    page.until("document.getElementById('preview-clip').readyState > 1", "the clip did not load")
+    expect(not page.visible("preview"), "shown before the desk offers two times")
+    page.type("I want to change my delivery to Sunday.")
+    expect(page.says()[0] == "day_unavailable" and not page.visible("preview"), "shown with another reply")
+    page.click("btn-reset")
+    page.type(WANT)
+    expect(page.visible("preview") and page.text("preview-label") == label and page.text("preview-text") == asks, "no labeled preview")
+    page.until("document.getElementById('preview-clip').currentTime > 0", "it does not play")
+    expect([row[2:] for row in shown_clips(page)] == [[False, "ASL clip pending fluent review. Please read the text."]] * 2, "the replies changed: %s" % shown_clips(page))
+    expect(page.text("btn-slot-1").endswith(ONE) and page.text("btn-slot-2").endswith(TWO), "the exact times are not there")
+    page.click("btn-slot-2")
+    expect(not page.visible("preview") and page.js("document.getElementById('preview-clip').paused"), "it goes on after a time is chosen")
+    for data, options in ((CLIP, {}), (None, {"clip_preview": True}), (b"no video", {"clip_preview": True})):
+        page = page_with(data, **options)
+        page.type(WANT)
+        time.sleep(0.5)
+        expect(page.says() == ["offer_1", "offer_2"] and not page.visible("preview"), "a preview without a clip or without being asked for: %s" % options)
+        if not options:
+            expect(not any("offer_asl" in r["url"] for r in page.requests()), "the clip was asked for")
+    return "labeled, only next to the two offered times, and never without the option or a playable clip"
+
+
 def live(b, stub, **options):
     stub.base_url = stub.origin + "/v1"
     return b.page(b.app(b.keep(stub), **options))

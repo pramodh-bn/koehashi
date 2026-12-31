@@ -3,7 +3,7 @@
 
 import { track } from '/events.js';
 import { $, setBadge, setChip, setText } from '/page.js';
-import { CLIPS, loadClip, whyNoClip } from './clips.js';
+import { CLIPS, PREVIEW, PREVIEW_LABEL, loadClip, whyNoClip } from './clips.js';
 import { ORDER, SENTENCES, SLOTS, when } from './desk.js';
 import * as flow from './flow.js';
 import { STEPS } from './replay.js';
@@ -21,6 +21,7 @@ let state = flow.initialState();
 let replay = null; // { step, state, timer } while the written demo is shown. It never touches `state` or `signing`.
 let problem = '';
 let editTold = false;
+let previewWorks = false; // the server allows the private preview, and its clip has loaded
 
 const shown = () => (replay ? replay.state : state);
 
@@ -84,6 +85,28 @@ function line(key) {
     if (first && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) video.play().catch(() => {});
   }).catch((err) => fallBack(err.message in CLIP_NOTES ? err.message : 'load_error'));
   return item;
+}
+
+// Only on a server started with --clip-preview. The desk's own sentences, with the exact times, stay where they are.
+function setUpPreview() {
+  if (config.clip_preview !== true) return;
+  const video = $('preview-clip');
+  setText('preview-label', PREVIEW_LABEL);
+  setText('preview-text', PREVIEW.text);
+  video.setAttribute('aria-label', `${PREVIEW_LABEL}. ASL: ${PREVIEW.text}`);
+  video.addEventListener('loadeddata', () => { previewWorks = true; render(); });
+  video.addEventListener('error', () => { previewWorks = false; render(); }); // no clip, no panel
+  video.src = PREVIEW.file;
+}
+
+function renderPreview({ desk }) {
+  const show = previewWorks && desk.stage === 'choose' && desk.says.join() === 'offer_1,offer_2';
+  if (show === !$('preview').hidden) return;
+  const video = $('preview-clip');
+  $('preview').hidden = !show;
+  video.pause();
+  video.currentTime = 0;
+  if (show && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) video.play().catch(() => {});
 }
 
 function renderDesk({ desk, booking, receipt }) {
@@ -164,6 +187,7 @@ function render() {
   renderCamera(s);
   renderCard(s);
   renderDesk(s);
+  renderPreview(s);
   $('replay').hidden = !replay;
   $('btn-replay').disabled = !config || !!replay || (signing && signing.isOpen);
   $('btn-reset').disabled = !config || !!replay;
@@ -377,6 +401,7 @@ async function init() {
     });
     showMode();
     listen();
+    setUpPreview();
     track('assist.view');
   } catch {
     config = null;

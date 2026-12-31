@@ -7,7 +7,7 @@ import subprocess
 import sys
 import unittest
 
-from app import assist, events, mock_vendor
+from app import assist, events, mock_vendor, server
 
 from . import browser, kit
 from .kit import KEY_NAME, MOCK_KEY, ROOT
@@ -50,6 +50,20 @@ class ServedTests(kit.Case):
         answer = app.request("GET", "/assist/clips/greeting.mp4")
         self.assertEqual((answer.status, answer.headers["Content-Type"], answer.body), (200, "video/mp4", mock_vendor.CLIP.read_bytes()))
         self.assertEqual(app.request("GET", "/assist/clips/other.mp4").status, 404)
+
+    def test_the_unreviewed_preview_is_served_only_when_asked_for_on_this_computer(self):
+        folder = self.folder()
+        (folder / "clips").mkdir()
+        shutil.copy(mock_vendor.CLIP, folder / "clips" / "offer_asl.mp4")
+        plain, preview = self.app(assist_folder=folder), self.app(assist_folder=folder, clip_preview=True)
+        self.assertEqual(plain.request("GET", "/assist/clips/offer_asl.mp4").status, 404)
+        self.assertNotIn("clip_preview", json.loads(plain.request("GET", "/realtime/config").body))
+        self.assertEqual(preview.request("GET", "/assist/clips/offer_asl.mp4").body, mock_vendor.CLIP.read_bytes())
+        self.assertIs(json.loads(preview.request("GET", "/realtime/config").body)["clip_preview"], True)
+        self.assertEqual(preview.request("GET", "/assist/clips/other.mp4").status, 404)
+        for public in ({"host": "0.0.0.0"}, {"allowed_hosts": ["a.example"]}):
+            with self.assertRaisesRegex(ValueError, "only be previewed on this computer"):
+                server.App(False, clip_preview=True, **public)
 
     def test_the_access_code_comes_first(self):
         app = self.app(access_code=CODE)

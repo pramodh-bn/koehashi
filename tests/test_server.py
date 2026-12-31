@@ -100,6 +100,14 @@ class OptionTests(unittest.TestCase):
         self.options("--live")  # on this computer it does not
         self.options("--live", "--host", "0.0.0.0", "--access-code", CODE)
 
+    def test_unreviewed_clips_are_never_shown_to_others(self):
+        self.assertFalse(self.options().clip_preview)
+        self.assertFalse(self.options(KOEHASHI_CLIP_PREVIEW="on").clip_preview)  # a hosting service cannot turn it on by a variable
+        self.assertTrue(self.options("--clip-preview").clip_preview)
+        for argv, environ in ((("--host", "0.0.0.0"), {}), (("--allowed-host", "a.example"), {}), ((), {"RAILWAY_PUBLIC_DOMAIN": "a.example"}),
+                              ((), {"KOEHASHI_HOST": "0.0.0.0"}), (("--host", "0.0.0.0", "--access-code", CODE), {})):
+            self.assertIn("only works on this computer", self.refused("--clip-preview", *argv, **environ))
+
     def test_live_without_a_key_sends_nothing_and_exits_2(self):
         for environ, reader in (({}, lambda name: None), ({"KOEHASHI_KEY_SOURCE": "process"}, no_user_env),
                                 ({"SIGN_SPEAK_BASE_URL": "http://127.0.0.1:9/v1"}, no_user_env)):
