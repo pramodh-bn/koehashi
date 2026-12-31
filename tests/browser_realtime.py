@@ -569,6 +569,43 @@ def check_narrow_screen(b):
     return "no sideways scrolling at 360 px, even with a 120-letter word"
 
 
+def screen(page, width, height):
+    page.cdp.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False})
+
+
+def boxes(page, *names):
+    return [page.js("(() => { const r = document.querySelector(%s).getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })()"
+                    % json.dumps(name)) for name in names]
+
+
+def check_reply_beside_avatar(b):
+    stub = CallStub()
+    page = live_page(b, stub)  # the live page has the longest texts
+    screen(page, 1366, 768)
+    page.click("btn-connect")
+    answer_call(page, stub)
+    page.emit({"type": "session.admitted"})
+    page.until("document.getElementById('avatar-view').videoWidth > 0", "no avatar picture")
+    page.sign("Hello!")
+    page.click("btn-approve")
+    reply(page, "How can I help you today?")
+    page.emit({"type": "slg.render.started", "item_id": "a", "text": "How can I help you today?"})
+    avatar_says(page, "is signing")
+    # Scroll once, until the camera is just below the bar at the top.
+    page.js("window.scrollBy(0, document.querySelector('.stage').getBoundingClientRect().top - document.querySelector('.topbar').offsetHeight - 8)")
+    wanted = (".stage", "#btn-start", "#reply-latest", "#avatar-view", "#avatar-label", "#avatar-state", "#btn-avatar-stop")
+    for name, (left, top, right, bottom) in zip(wanted, boxes(page, *wanted)):
+        expect(60 <= top < bottom <= 768 and 0 <= left < right <= 1366, "%s is not fully on screen: %s to %s" % (name, top, bottom))
+    text, box, view = boxes(page, "#reply-latest", "#avatar-box", "#avatar-view")
+    expect(text[2] <= box[0] and text[1] < box[3] and box[1] < text[3], "not side by side: %s and %s" % (text, box))
+    expect(view[2] - view[0] >= 240 and abs((view[2] - view[0]) * 3 / 4 - (view[3] - view[1])) < 4, "the signer is cut or small: %s" % view)
+    screen(page, 500, 800)
+    text, box, state = boxes(page, "#reply-latest", "#avatar-box", "#avatar-state")
+    expect(text[3] <= box[1] and box[3] <= state[1] and abs(text[0] - box[0]) < 1, "not stacked at 500 px: %s and %s" % (text, box))
+    expect(page.js("document.documentElement.scrollWidth") <= 500, "sideways scrolling at 500 px")
+    return "at 1366x768 the camera, the buttons, the reply and the whole avatar are on screen together, side by side; stacked at 500 px"
+
+
 def check_same_origin_only(b):
     page = b.mock()
     page.connect()

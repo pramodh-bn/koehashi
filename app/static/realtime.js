@@ -481,7 +481,7 @@ function showMode() {
     $('consent-text').textContent = 'While the session is open, your camera video goes to Sign-Speak, a '
       + 'company outside this app, to be turned into English. Its terms let it keep content and use it to train '
       + 'its AI models. Only continue if you agree and everyone in view agrees.';
-    setText('avatar-label', 'Sign-Speak’s AI avatar, not a human interpreter. It can make mistakes; the typed reply is above.');
+    setText('avatar-label', 'Sign-Speak’s AI avatar, not a human interpreter. It can make mistakes, so check the typed reply.');
     if (config.avatar) setText('reply-note', 'While a session is open, your reply is also sent to Sign-Speak to be signed.');
   }
 }
